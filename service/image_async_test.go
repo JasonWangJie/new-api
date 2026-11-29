@@ -59,6 +59,58 @@ func asyncImageBytesFixture(t *testing.T) ImageBytes {
 	return valid
 }
 
+func TestAsyncImageUpscaleRequestValidation(t *testing.T) {
+	const publicURL = "https://example.com/original.png"
+	cfg := DefaultImageRuntimeConfig()
+	image := asyncImageBytesFixture(t)
+	for _, tc := range []struct {
+		name, model, source, scale, output, wantError string
+		width, height, pixels                         int
+	}{
+		{name: "one", model: "upscale-lanczos", source: publicURL, scale: "1", width: 3, height: 2, pixels: 80_000_000},
+		{name: "fraction_rounded_half_up", model: "upscale-span-48", source: publicURL, scale: "1.50", width: 5, height: 3, pixels: 8_400_000},
+		{name: "maximum", model: "upscale-realesrgan", source: publicURL, scale: "4", width: 12, height: 8, pixels: 8_400_000},
+		{name: "below_minimum", model: "upscale-span-48", source: publicURL, scale: "0.9", wantError: "scale must be a number"},
+		{name: "above_maximum", model: "upscale-span-48", source: publicURL, scale: "4.1", wantError: "scale must be a number"},
+		{name: "fractional_step", model: "upscale-span-48", source: publicURL, scale: "1.05", wantError: "scale must be a number"},
+		{name: "quoted_scale", model: "upscale-span-48", source: publicURL, scale: `"2"`, wantError: "scale must be a number"},
+		{name: "invalid_scheme", model: "upscale-span-48", source: "http://example.com/original.png", scale: "2", wantError: "requires an HTTPS URL"},
+		{name: "private_host", model: "upscale-span-48", source: "https://127.0.0.1/original.png", scale: "2", wantError: "not public"},
+		{name: "unsupported_output", model: "upscale-span-48", source: publicURL, scale: "2", output: ",\"output_format\":\"webp\"", wantError: "output_format must be png or jpeg"},
+		{name: "unsupported_model", model: "image-generator", source: publicURL, scale: "2", wantError: "supported upscale model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"model":%q,"image":%q,"scale":%s%s}`, tc.model, tc.source, tc.scale, tc.output)
+			request, err := ParseAsyncImageRequest(body, "application/json", AsyncImageUpscalePath, cfg)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, prepareAsyncImageUpscale(t.Context(), &request, cfg, func(_ context.Context, url string, downloadConfig ImageRuntimeConfig) (ImageBytes, error) {
+				assert.Equal(t, publicURL, url)
+				assert.EqualValues(t, tc.pixels, downloadConfig.DownloadMaxPixels)
+				assert.Equal(t, cfg.DownloadMaxBytes, downloadConfig.DownloadMaxBytes)
+				return image, nil
+			}))
+			assert.Equal(t, tc.width, request.UpscaleWidth)
+			assert.Equal(t, tc.height, request.UpscaleHeight)
+			assert.Equal(t, image.Data, request.UpscaleInput)
+			assert.Equal(t, "png", request.UpscaleOutputFormat)
+		})
+	}
+	t.Run("output_dimensions_and_transparency", func(t *testing.T) {
+		request := AsyncImageRequest{Kind: AsyncImageKindUpscale, Model: "upscale-lanczos", InputFormat: "multipart", Parts: []AsyncImageInputPart{{Type: "image_url"}}, UpscaleScaleTenths: 40, UpscaleInput: image.Data, UpscaleOutputFormat: "png"}
+		limited := cfg
+		limited.DownloadMaxPixels = 80
+		require.ErrorContains(t, PrepareAsyncImageUpscale(t.Context(), &request, limited), "output dimensions limit")
+		request.UpscaleOutputFormat = "jpeg"
+		require.ErrorContains(t, PrepareAsyncImageUpscale(t.Context(), &request, cfg), "transparent source images require png output")
+		request.UpscaleInput = []byte("invalid image")
+		require.ErrorContains(t, PrepareAsyncImageUpscale(t.Context(), &request, cfg), "invalid image header")
+	})
+}
+
 func asyncImageWorkerFixture(t *testing.T) (*gorm.DB, model.AsyncImageTask, AsyncImageRequest, ImageRuntimeConfig, model.Channel) {
 	t.Helper()
 	asyncImageKeyFixture(t)
@@ -694,6 +746,47 @@ func TestMixedImageAdmissionAndPoolIsolation(t *testing.T) {
 			require.NoError(t, db.Model(&policy).Update("pool_mode", "changed").Error)
 			_, _, err = ResolveAsyncImagePolicy(t.Context(), token, request)
 			require.ErrorContains(t, err, "identity changed")
+		})
+	}
+}
+
+func TestAsyncImageUpscaleModelPoolRouting(t *testing.T) {
+	db, task, _, _, channel := asyncImageWorkerFixture(t)
+	const name = "upscale-lanczos"
+	ImageChannelCapabilityFunc = func(model.Channel, string) dto.ImageCapability {
+		return dto.ImageCapability{Provider: "openai", Protocol: "openai_images", Upscale: true}
+	}
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: task.Group, Model: name, ChannelId: task.ChannelId, Enabled: true},
+		{Group: task.Group, Model: name, ChannelId: channel.Id, Enabled: true},
+	}).Error)
+	var token model.Token
+	require.NoError(t, db.First(&token, task.TokenId).Error)
+	const catalog = `[{"id":"upscale-lanczos","max_output_images":1,"max_reference_images":1}]`
+	for _, platform := range []string{"openai", "mixed"} {
+		t.Run(platform, func(t *testing.T) {
+			policy := model.ImageGroupPolicy{PolicyKey: ImageIdentityHash(task.Group, platform), Group: task.Group, Platform: platform, PoolMode: "resolution", Enabled: true, AsyncEnabled: true, Models: catalog}
+			if platform == "mixed" {
+				require.NoError(t, db.Create(&policy).Error)
+			} else {
+				require.NoError(t, db.Model(&policy).Where("policy_key = ?", policy.PolicyKey).Update("models", catalog).Error)
+			}
+			modelBindingPolicy := policy
+			modelBindingPolicy.PoolMode = "model"
+			binding := model.ImageChannelPool{BindingKey: ImagePoolBindingKey(modelBindingPolicy, name, ""), Group: task.Group, Platform: platform, Mode: "model", Model: name, ChannelId: channel.Id, Priority: 7}
+			require.NoError(t, db.Create(&binding).Error)
+			request := AsyncImageRequest{Platform: "openai", Dialect: "async", SourcePath: AsyncImageUpscalePath, Kind: AsyncImageKindUpscale, Model: name, Size: "2×", Count: 1, UpscaleScaleTenths: 20}
+			if platform == "mixed" {
+				require.NoError(t, PrepareMixedImageAdmission(t.Context(), token, &request))
+				require.NotNil(t, request.MixedRouting)
+				assert.Equal(t, binding.BindingKey, request.MixedRouting.BindingKey)
+			}
+			resolved, _, err := ResolveAsyncImagePolicy(t.Context(), token, request)
+			require.NoError(t, err)
+			require.Equal(t, platform, resolved.Platform)
+			selected, _, err := PickImageChannel(t.Context(), resolved, request, ImageAccountRouting{})
+			require.NoError(t, err)
+			assert.Equal(t, channel.Id, selected.Id)
 		})
 	}
 }
@@ -4274,6 +4367,92 @@ func TestAsyncImageCustomRuleReplaysUnknownResult(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAsyncImageUpscaleDispatchedRecoveryPreservesOriginalJob(t *testing.T) {
+	for _, tc := range []struct {
+		name, action                          string
+		hasReceipt, expired, confirmedFailure bool
+	}{
+		{name: "submission_handle_same_channel", action: mediaretry.SameChannel},
+		{name: "submission_handle_other_channel", action: mediaretry.OtherChannel},
+		{name: "provider_id_same_channel", action: mediaretry.SameChannel, hasReceipt: true},
+		{name: "provider_id_other_channel", action: mediaretry.OtherChannel, hasReceipt: true},
+		{name: "expired_deadline", action: mediaretry.OtherChannel, hasReceipt: true, expired: true},
+		{name: "confirmed_failure_refunds", action: mediaretry.OtherChannel, hasReceipt: true, confirmedFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, task, request, cfg, _ := asyncImageWorkerFixture(t)
+			asyncImageWorkerQuotaCacheFixture(t, task)
+			task.RequestType, task.Model = AsyncImageKindUpscale, "upscale-lanczos"
+			task.DispatchedAt, task.StartedAt = time.Now().Unix(), time.Now().Unix()
+			if tc.expired {
+				task.DispatchedAt -= int64(time.Hour / time.Second)
+				task.StartedAt = task.DispatchedAt
+			}
+			task.UpstreamTaskId = task.UpscaleSubmissionHandle()
+			if tc.hasReceipt {
+				task.UpstreamTaskId = "upscale-provider-receipt"
+			}
+			request.Kind, request.Model = task.RequestType, task.Model
+			payload, err := common.Marshal(request)
+			require.NoError(t, err)
+			task.RequestCipher, err = EncryptImagePayload(payload, "task:"+task.TaskId)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&task).Updates(map[string]any{"request_type": task.RequestType, "model": task.Model, "dispatched_at": task.DispatchedAt, "started_at": task.StartedAt, "upstream_task_id": task.UpstreamTaskId, "request_cipher": task.RequestCipher}).Error)
+			require.NoError(t, model.ReserveAsyncImageQuota(t.Context(), task, 100, model.ImageFundingSelection{Source: "wallet"}))
+			policy, err := model.GetMediaRetryPolicy(t.Context())
+			require.NoError(t, err)
+			policy.Rules = []mediaretry.Rule{{ID: "upscale-retry", Name: "Upscale retry", Enabled: true, Match: mediaretry.Match{ContainsAny: []string{"upscale fixture"}}, Steps: []mediaretry.Step{{ID: "retry", Action: tc.action, MaxAttempts: 1}}}}
+			_, err = model.SaveMediaRetryPolicy(t.Context(), policy, policy.Revision, task.UserId, nil)
+			require.NoError(t, err)
+			failure := &AsyncImageFailure{Code: 606, InternalCode: "upstream_transport_timeout", Message: "upscale fixture timed out", ExecutionUnknown: !tc.expired}
+			if tc.expired {
+				failure.InternalCode = "execution_deadline"
+			}
+			if tc.confirmedFailure {
+				failure.InternalCode, failure.Message, failure.ExecutionUnknown, failure.UpstreamTerminal = "upstream_failed", "upscale fixture failed", false, true
+			}
+			require.NoError(t, failAsyncImageInvocation(t.Context(), task, failure, cfg))
+			var current model.AsyncImageTask
+			require.NoError(t, db.Where("task_id = ?", task.TaskId).Take(&current).Error)
+			assert.Equal(t, task.UpstreamTaskId, current.UpstreamTaskId)
+			assert.Equal(t, task.ChannelId, current.ChannelId)
+			assert.Equal(t, task.SelectedChannelCipher, current.SelectedChannelCipher)
+			assert.Equal(t, task.DispatchedAt, current.DispatchedAt)
+			assert.Zero(t, current.RetryCount)
+			var bill model.AsyncImageBill
+			require.NoError(t, db.Where("task_id = ?", task.TaskId).Take(&bill).Error)
+			if tc.confirmedFailure {
+				assert.Equal(t, model.ImageTaskFailed, current.Status)
+				assert.Equal(t, "refunded", bill.Status)
+				return
+			}
+			assert.Equal(t, "reserved", bill.Status)
+			var checkpoint model.ImageRetryPolicyState
+			require.NoError(t, common.UnmarshalJsonStr(current.RetryPolicyState, &checkpoint))
+			assert.Equal(t, tc.action, checkpoint.Decision.RequestedAction)
+			if tc.expired {
+				assert.Equal(t, model.ImageTaskExecutionUnknown, current.Status)
+				assert.Equal(t, mediaretry.ManualReview, checkpoint.Decision.Action)
+				assert.Equal(t, "execution_deadline_reached", checkpoint.Decision.BlockedReason)
+				assert.Zero(t, current.NextAttemptAt)
+				return
+			}
+			assert.Equal(t, model.ImageTaskInvoking, current.Status)
+			assert.Equal(t, mediaretry.PollSameJob, checkpoint.Decision.Action)
+			assert.Equal(t, "upstream_result_unknown", checkpoint.Decision.BlockedReason)
+			require.NoError(t, db.Model(&current).Update("next_attempt_at", time.Now().Unix()-1).Error)
+			current, err = model.ClaimAsyncImageTask(t.Context(), task.TaskId, "upscale-recovery", 120)
+			require.NoError(t, err)
+			checkpoint, replay, err := refreshImageRetryDecision(t.Context(), &current, cfg)
+			require.NoError(t, err)
+			assert.False(t, replay)
+			assert.Equal(t, mediaretry.PollSameJob, checkpoint.Decision.Action)
+			assert.Equal(t, task.UpstreamTaskId, current.UpstreamTaskId)
+			assert.Equal(t, task.SelectedChannelCipher, current.SelectedChannelCipher)
+		})
 	}
 }
 

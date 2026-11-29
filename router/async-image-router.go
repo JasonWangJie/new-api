@@ -131,6 +131,7 @@ func SetAsyncImagePublicRouter(router *gin.Engine) {
 	api.GET("/media/files/:filename", controller.StoredResultFileContent)
 	api.HEAD("/media/files/:filename", controller.StoredResultFileContent)
 	api.POST("/uploads/images_sc", asyncImagePublicAuth(middleware.TokenAuthReadOnly()), asyncImageTokenPermissions(false), controller.UploadAsyncImageInput)
+	api.GET("/images/upscales_async/:task_id", asyncImagePublicAuth(middleware.TokenAuthReadOnly()), asyncImageTokenPermissions(true), controller.QueryAsyncImageUpscale)
 	api.GET("/images/tasks_async/:task_id", asyncImagePublicAuth(middleware.TokenAuthReadOnly()), asyncImageTokenPermissions(true), controller.QueryAsyncImage)
 	api.GET("/tasks_sc/:task_id", asyncImagePublicAuth(middleware.TokenAuthReadOnly()), asyncImageTokenPermissions(true), controller.QueryAsyncImage)
 }
@@ -146,7 +147,7 @@ func newMediaRetestAdmission() *gin.Engine {
 }
 
 func registerAsyncMediaSubmissions(api *gin.RouterGroup) {
-	for _, path := range []string{"/images/generations_oa", "/images/edits_oa", "/chat/completions_gm", "/images/generations_sc", "/images/generations_async", "/images/edits_async"} {
+	for _, path := range []string{"/images/generations_oa", "/images/edits_oa", "/chat/completions_gm", "/images/generations_sc", "/images/generations_async", "/images/edits_async", "/images/upscales_async"} {
 		api.POST(path, asyncImagePublicAuth(middleware.TokenAuthReadOnly()), asyncImageTokenPermissions(false), controller.SubmitAsyncImage)
 	}
 	videoAuth, probeAuth := middleware.TokenAuth(), middleware.TokenAuthForMediaRetestProbe()

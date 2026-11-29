@@ -33,6 +33,14 @@ type AsyncImageInputPart struct {
 }
 
 type AsyncImageRequest struct {
+	UpscaleScaleTenths       int                          `json:"upscale_scale_tenths,omitempty"`
+	UpscaleWidth             int                          `json:"upscale_width,omitempty"`
+	UpscaleHeight            int                          `json:"upscale_height,omitempty"`
+	UpscaleOutputFormat      string                       `json:"upscale_output_format,omitempty"`
+	UpscaleInput             []byte                       `json:"upscale_input,omitempty"`
+	UpscaleInputContentType  string                       `json:"upscale_input_content_type,omitempty"`
+	UpscaleInputWidth        int                          `json:"upscale_input_width,omitempty"`
+	UpscaleInputHeight       int                          `json:"upscale_input_height,omitempty"`
 	RetestChannelID          int                          `json:"retest_channel_id,omitempty"`
 	LocalReferencesRequested bool                         `json:"local_references_requested,omitempty"`
 	MixedRouting             *ImageMixedRouting           `json:"mixed_routing,omitempty"`
@@ -319,6 +327,9 @@ func NormalizeMixedGeminiImageRequest(request AsyncImageRequest) (AsyncImageRequ
 }
 
 func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRuntimeConfig) (AsyncImageRequest, error) {
+	if path == AsyncImageUpscalePath {
+		return parseAsyncImageUpscale(raw, contentType, cfg)
+	}
 	request := AsyncImageRequest{SourcePath: path, Count: 1, Kind: "text_to_image", Dialect: "bb", Platform: "openai"}
 	if strings.HasSuffix(path, "_gm") {
 		request.Platform = "gemini"
@@ -443,6 +454,9 @@ func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRunti
 	}
 	if err := ValidateImageModelName(request.Model); err != nil {
 		return request, err
+	}
+	if common.IsImageUpscaleModel(request.Model) {
+		return request, errors.New("upscale models require the dedicated upscale endpoint")
 	}
 	if request.Platform == "openai" && slices.Contains([]string{"gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}, request.Model) {
 		var format string

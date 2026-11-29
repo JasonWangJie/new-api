@@ -604,6 +604,38 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
+test('shows the upscale type and dimensions and filters by the upscale operation', async () => {
+  vi.mocked(getImageTasks).mockResolvedValue({
+    items: [
+      {
+        ...task,
+        request_type: 'upscale',
+        requested_resolution: undefined,
+        requested_size: '3×',
+        actual_size: '3000x2400',
+        aspect_ratio: '',
+      },
+    ],
+    total: 1,
+    pages: 1,
+    stats: {},
+  })
+  const user = userEvent.setup()
+  mount(<ImageTaskCenter admin={false} />)
+
+  expect(await screen.findByText('Image upscale')).toBeVisible()
+  expect(screen.getByText('3× · 3000x2400')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'More filters' }))
+  await user.click(screen.getByRole('combobox', { name: 'Request type' }))
+  await user.click(screen.getByRole('option', { name: 'Image upscale' }))
+  await user.click(screen.getByRole('button', { name: 'Apply filters' }))
+  await waitFor(() =>
+    expect(
+      vi.mocked(getImageTasks).mock.calls.at(-1)?.[1].get('request_type')
+    ).toBe('upscale')
+  )
+})
+
 test.each([
   {
     admin: false,

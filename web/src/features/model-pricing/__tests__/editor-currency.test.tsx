@@ -145,6 +145,42 @@ async function commit(
   return result as ModelRatioData | null
 }
 
+it('requires four upscale prices and saves prices in USD for the next scale bracket', async () => {
+  const editor = renderEditor({
+    name: 'upscale-lanczos',
+    billingMode: 'tiered_expr',
+  })
+  expect(
+    screen.queryByRole('tab', { name: 'Per-token (deprecated)' })
+  ).toBeNull()
+  expect(await commit(editor.ref)).toBeNull()
+  expect(
+    screen.getByText('Enter a price for all four upscale brackets.')
+  ).toBeVisible()
+
+  await selectCurrency('Site currency (CNY)')
+  for (const [bracket, price] of [
+    [1, '0'],
+    [2, '0.14'],
+    [3, '0.21'],
+    [4, '0.28'],
+  ] as const) {
+    fireEvent.change(screen.getByRole('textbox', { name: `${bracket}×` }), {
+      target: { value: price },
+    })
+  }
+  const draft = await commit(editor.ref)
+  expect(draft).toMatchObject({
+    name: 'upscale-lanczos',
+    billingMode: 'tiered_expr',
+  })
+  expect(
+    evaluateBillingExpression(draft?.billingExpr ?? '', {
+      request: { body: { scale: 2.1 } },
+    })
+  ).toMatchObject({ status: 'success', matchedTier: '3x', cost: 30000 })
+})
+
 it('previews legacy conversion in the selected currency and applies only after confirmation', async () => {
   const expression = 'tier("base", p * 2 + c * 4 + cr * 0)'
   const effective = {

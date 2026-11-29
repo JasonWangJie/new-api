@@ -62,6 +62,9 @@ func MixedImageChannelRequestSupported(channel model.Channel, request AsyncImage
 	if !ImageChannelSupportsPlatform(channel, request.Model, "mixed") || !ImageCapabilitySupportsRequest(capability, request) || request.ReferenceImageCount() > channel.GetImageMaxReferenceImages() {
 		return false
 	}
+	if request.Kind == AsyncImageKindUpscale {
+		return true
+	}
 	return ValidateMixedImageChannelRequestFunc == nil || ValidateMixedImageChannelRequestFunc(channel, request) == nil
 }
 
@@ -82,6 +85,9 @@ func RegisteredImageProviders() []string {
 }
 
 func ImageCapabilitySupportsRequest(capability dto.ImageCapability, request AsyncImageRequest) bool {
+	if request.Kind == AsyncImageKindUpscale {
+		return capability.Upscale
+	}
 	if !capability.Generate {
 		return false
 	}
@@ -126,7 +132,7 @@ func ConfiguredMediaTaskPlatforms(ctx context.Context) ([]string, error) {
 				continue
 			}
 			capability := ImageChannelCapability(*channel, modelName)
-			if capability.Generate && capability.Provider != "" {
+			if (capability.Generate || capability.Upscale) && capability.Provider != "" {
 				seen[capability.Provider] = true
 			}
 			for _, candidate := range mediaVideoCandidates(modelName) {

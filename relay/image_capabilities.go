@@ -432,6 +432,14 @@ func imageChannelCapability(ch model.Channel, modelName string) dto.ImageCapabil
 	if ch.Type <= constant.ChannelTypeUnknown || ch.Type >= constant.ChannelTypeDummy || ch.Type == constant.ChannelTypeMidjourney || ch.Type == constant.ChannelTypeMidjourneyPlus {
 		return dto.ImageCapability{}
 	}
+	if common.IsImageUpscaleModel(modelName) {
+		if ch.Type == constant.ChannelTypeOpenAI && ch.GetOtherSettings().ImageUpscaleEnabled {
+			if upstream, err := service.ResolveImageChannelUpstreamModel(ch, modelName); err == nil && common.IsImageUpscaleModel(upstream) {
+				return dto.ImageCapability{Provider: "openai", Protocol: "openai_images", Models: []string{upstream}, Upscale: true}
+			}
+		}
+		return dto.ImageCapability{}
+	}
 	if ch.Type == constant.ChannelTypeTaskPlugin {
 		if ch.GetSetting().TaskPluginKey == constant.HuahuoImagePluginKey && slices.Contains(ch.GetModels(), modelName) {
 			if _, enabled := pluginruntime.DefaultRegistry.Get(constant.HuahuoImagePluginKey); enabled {

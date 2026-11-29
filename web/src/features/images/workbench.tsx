@@ -26,6 +26,7 @@ import {
   Film,
   ImageIcon,
   Loader2,
+  Maximize,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react'
@@ -41,6 +42,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
@@ -80,7 +82,7 @@ import { VideoWorkbench } from './video-workbench'
 
 type SubmissionSnapshot = {
   url: string
-  body: string
+  body: string | FormData
   key: string
   tokenId: number
 }
@@ -100,30 +102,49 @@ export function ImageWorkbench() {
           aria-label={t('Media type')}
           className='w-full rounded-xl p-1 group-data-horizontal/tabs:h-11 sm:w-fit sm:min-w-72'
         >
-          <TabsTrigger value='image' className='gap-2 rounded-lg px-6'>
+          <TabsTrigger value='image' className='gap-2 rounded-lg px-2 sm:px-6'>
             <ImageIcon className='size-4' aria-hidden='true' />
             {t('Image')}
           </TabsTrigger>
-          <TabsTrigger value='video' className='gap-2 rounded-lg px-6'>
+          <TabsTrigger value='video' className='gap-2 rounded-lg px-2 sm:px-6'>
             <Film className='size-4' aria-hidden='true' />
             {t('Video')}
           </TabsTrigger>
+          <TabsTrigger
+            value='upscale'
+            className='gap-2 rounded-lg px-2 sm:px-6'
+          >
+            <Maximize className='size-4' aria-hidden='true' />
+            {t('Image upscale')}
+          </TabsTrigger>
         </TabsList>
       </Tabs>
-      {media === 'image' ? (
-        <WorkbenchSession key={userId} userId={userId} />
-      ) : (
+      {media === 'video' ? (
         <VideoWorkbench key={userId} userId={userId} />
+      ) : (
+        <WorkbenchSession
+          key={`${userId}:${media}`}
+          userId={userId}
+          upscale={media === 'upscale'}
+        />
       )}
     </div>
   ) : null
 }
 
-function WorkbenchSession({ userId }: { userId: number }) {
+function WorkbenchSession({
+  userId,
+  upscale,
+}: {
+  userId: number
+  upscale: boolean
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [tokenId, setTokenId] = useState('')
   const [modelId, setModelId] = useState('')
+  const [scale, setScale] = useState('2')
+  const taskSlot = upscale ? 'image-upscale' : 'image'
   const [prompt, setPrompt] = useState(() => {
     try {
       return sessionStorage.getItem(`new-api:image-prompt:${userId}`) || ''
@@ -144,12 +165,13 @@ function WorkbenchSession({ userId }: { userId: number }) {
   const [busy, setBusy] = useState(false)
   const [taskId, setTaskId] = useState('')
   const [previousTaskId, setPreviousTaskId] = useState(() =>
-    readWorkbenchTask(userId, 'image')
+    readWorkbenchTask(userId, taskSlot)
   )
   const [results, setResults] = useState<{ id: string; url: string }[]>([])
   const [submissionError, setSubmissionError] = useState('')
   const [saveError, setSaveError] = useState('')
   const snapshot = useRef<SubmissionSnapshot | null>(null)
+  const sourcePreview = useRef('')
   const operations = useRef(new AbortController())
   const currentOwner = () =>
     useAuthStore.getState().auth.user?.id === userId &&
@@ -160,6 +182,7 @@ function WorkbenchSession({ userId }: { userId: number }) {
     return () => {
       controller.abort()
       snapshot.current = null
+      if (sourcePreview.current) URL.revokeObjectURL(sourcePreview.current)
     }
   }, [])
   const keys = useQuery({
@@ -178,6 +201,7 @@ function WorkbenchSession({ userId }: { userId: number }) {
   })
   const models =
     capabilities.data?.models.filter((model) => model.available) || []
+  const upscaleModels = capabilities.data?.upscale_models ?? []
   const model = models.find(
     (candidate) => `${candidate.platform}:${candidate.id}` === modelId
   )
@@ -198,10 +222,10 @@ function WorkbenchSession({ userId }: { userId: number }) {
   })
   useEffect(() => {
     if (!isAxiosError(task.error) || task.error.response?.status !== 404) return
-    rememberWorkbenchTask(userId, 'image', '')
+    rememberWorkbenchTask(userId, taskSlot, '')
     setPreviousTaskId('')
     setTaskId('')
-  }, [task.error, userId])
+  }, [task.error, taskSlot, userId])
   const taskImages = useQuery({
     queryKey: [
       'workbench-image-results',
@@ -272,6 +296,20 @@ function WorkbenchSession({ userId }: { userId: number }) {
       toast.error(t('Unsupported image format'))
       return
     }
+    const [sourceFile] = files
+    if (upscale && sourceFile) {
+      if (sourcePreview.current) URL.revokeObjectURL(sourcePreview.current)
+      sourcePreview.current = URL.createObjectURL(sourceFile)
+      setParts([
+        {
+          id: 'upscale-source',
+          type: 'image',
+          value: sourcePreview.current,
+          file: sourceFile,
+        },
+      ])
+      return
+    }
     setLoadingReferences(true)
     try {
       const uploadedParts = await Promise.all(
@@ -306,8 +344,18 @@ function WorkbenchSession({ userId }: { userId: number }) {
       if (currentOwner()) setLoadingReferences(false)
     }
   }
+  const sourceImage = upscale ? parts[0] : undefined
+  // Compare decimal digits directly so valid tenths are never rejected by rounding.
+  const upscaleScale = /^(?:[1-3](?:\.[0-9]0*)?|4(?:\.0+)?)$/.test(scale)
+    ? Number(scale)
+    : null
+  const canSubmit = upscale
+    ? upscaleModels.includes(modelId) &&
+      !!sourceImage?.value.trim() &&
+      upscaleScale !== null
+    : !!model
   const submit = async (retry = false) => {
-    if (loadingReferences || (!model && !retry)) return
+    if (loadingReferences || (!canSubmit && !retry)) return
     setBusy(true)
     setSubmissionError('')
     setSaveError('')
@@ -326,58 +374,80 @@ function WorkbenchSession({ userId }: { userId: number }) {
             `${candidate.platform}:${candidate.id}` === modelId &&
             candidate.available
         )
-        if (!currentModel) {
-          throw new Error(t('No executable image model is available'))
-        }
-        // The catalog version also includes other image models and video.
-        if (replaceEqualDeep(model, currentModel) !== model) {
-          throw new Error(
-            t(
-              'Image capabilities changed. Review your selection and submit again.'
+        let request: Pick<SubmissionSnapshot, 'url' | 'body'>
+        const isAsync = upscale || currentModel?.mode === 'async'
+        if (upscale) {
+          if (upscaleScale === null) return
+          if (!fresh.upscale_models?.includes(modelId)) {
+            throw new Error(t('No executable upscale model is available'))
+          }
+          let body: string | FormData
+          if (sourceImage?.file) {
+            body = new FormData()
+            body.set('image', sourceImage.file)
+            body.set('model', modelId)
+            body.set('scale', String(upscaleScale))
+          } else {
+            body = JSON.stringify({
+              model: modelId,
+              image: sourceImage?.value.trim(),
+              scale: upscaleScale,
+            })
+          }
+          request = { url: '/v1/images/upscales_async', body }
+        } else {
+          if (!currentModel) {
+            throw new Error(t('No executable image model is available'))
+          }
+          // The catalog version also includes other image models and video.
+          if (replaceEqualDeep(model, currentModel) !== model) {
+            throw new Error(
+              t(
+                'Image capabilities changed. Review your selection and submit again.'
+              )
             )
-          )
+          }
+          request = buildImageRequest({
+            model: currentModel,
+            prompt,
+            parts: parts.flatMap((part): ImageRequestPart[] => {
+              if (part.type === 'text') {
+                return [{ type: 'text', text: part.value }]
+              }
+              if (part.type === 'image') {
+                return [{ type: 'image_url', image_url: { url: part.value } }]
+              }
+              return part.value
+                .split(/\r?\n/)
+                .map((url) => url.trim())
+                .filter(Boolean)
+                .map((url) => ({ type: 'image_url', image_url: { url } }))
+            }),
+            resolution,
+            ratio,
+            quality,
+            count,
+            format,
+            background,
+          })
         }
-        const request = buildImageRequest({
-          model: currentModel,
-          prompt,
-          parts: parts.flatMap((part): ImageRequestPart[] => {
-            if (part.type === 'text') {
-              return [{ type: 'text', text: part.value }]
-            }
-            if (part.type === 'image') {
-              return [{ type: 'image_url', image_url: { url: part.value } }]
-            }
-            return part.value
-              .split(/\r?\n/)
-              .map((url) => url.trim())
-              .filter(Boolean)
-              .map((url) => ({ type: 'image_url', image_url: { url } }))
-          }),
-          resolution,
-          ratio,
-          quality,
-          count,
-          format,
-          background,
-        })
         accepted = {
           ...request,
-          key:
-            currentModel.mode === 'async'
-              ? await workbenchSubmissionKey(
-                  userId,
-                  'image',
-                  selectedId,
-                  request.url,
-                  request.body
-                )
-              : crypto.randomUUID(),
+          key: isAsync
+            ? await workbenchSubmissionKey(
+                userId,
+                taskSlot,
+                selectedId,
+                request.url,
+                request.body
+              )
+            : crypto.randomUUID(),
           tokenId: selectedId,
         }
-        snapshot.current = currentModel.mode === 'async' ? accepted : null
+        snapshot.current = isAsync ? accepted : null
         setResults([])
         setTaskId('')
-        rememberWorkbenchTask(userId, 'image', '')
+        rememberWorkbenchTask(userId, taskSlot, '')
       }
       if (!accepted) return
       const key = await fetchTokenKey(selectedId)
@@ -403,10 +473,11 @@ function WorkbenchSession({ userId }: { userId: number }) {
       }
       if (id) {
         setTaskId(id)
-        rememberWorkbenchTask(userId, 'image', id)
+        rememberWorkbenchTask(userId, taskSlot, id)
         snapshot.current = null
         return
       }
+      if (upscale) throw new Error(t('Image request failed'))
       const urls = extractImageResponse(response)
       if (!urls.length) throw new Error(t('No image was returned'))
       setResults(urls.map((url) => ({ id: crypto.randomUUID(), url })))
@@ -475,39 +546,53 @@ function WorkbenchSession({ userId }: { userId: number }) {
   const isTabtab = model?.provider === 'tabtab'
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>{t('Image Workbench')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>
+        {upscale ? t('Image upscale') : t('Image Workbench')}
+      </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         <Button
           variant='outline'
           size='sm'
-          render={<a href='/guide/async-image-api' />}
+          render={
+            <a
+              href={
+                upscale ? '/image-upscale-api-docs' : '/guide/async-image-api'
+              }
+            />
+          }
         >
-          {t('Async Image API Guide')}
+          {upscale ? t('Image upscale API docs') : t('Async Image API Guide')}
         </Button>
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='grid min-h-full items-start gap-5 xl:grid-cols-[minmax(360px,440px)_minmax(0,1fr)]'>
           <form
-            aria-label={t('Image generation settings')}
+            aria-label={
+              upscale
+                ? t('Image upscale settings')
+                : t('Image generation settings')
+            }
             className='bg-card min-w-0 overflow-hidden rounded-2xl border shadow-sm [&_[data-slot=select-trigger]]:min-h-11 [&_input:not([type=file])]:min-h-11'
             onSubmit={(event) => {
               event.preventDefault()
               void submit()
             }}
           >
-            <div className='from-primary/5 flex items-center gap-4 border-b bg-linear-to-br to-transparent p-5 sm:p-6'>
-              <div className='bg-primary/10 text-primary flex size-11 shrink-0 items-center justify-center rounded-xl'>
-                <ImageIcon className='size-5' aria-hidden='true' />
+            {!upscale && (
+              <div className='from-primary/5 flex items-center gap-4 border-b bg-linear-to-br to-transparent p-5 sm:p-6'>
+                <div className='bg-primary/10 text-primary flex size-11 shrink-0 items-center justify-center rounded-xl'>
+                  <ImageIcon className='size-5' aria-hidden='true' />
+                </div>
+                <div className='min-w-0'>
+                  <p className='text-muted-foreground mb-1 text-[10px] font-semibold tracking-[0.2em]'>
+                    {t('CREATE')}
+                  </p>
+                  <h3 className='font-serif text-xl leading-snug'>
+                    {t('A place for your next image')}
+                  </h3>
+                </div>
               </div>
-              <div className='min-w-0'>
-                <p className='text-muted-foreground mb-1 text-[10px] font-semibold tracking-[0.2em]'>
-                  {t('CREATE')}
-                </p>
-                <h3 className='font-serif text-xl leading-snug'>
-                  {t('A place for your next image')}
-                </h3>
-              </div>
-            </div>
+            )}
             <div className='space-y-4 border-b p-5 sm:p-6'>
               <ImageSelect
                 label={t('API Key')}
@@ -524,11 +609,15 @@ function WorkbenchSession({ userId }: { userId: number }) {
               <ImageSelect
                 label={t('Model')}
                 value={modelId}
-                options={models.map((candidate) => ({
-                  value: `${candidate.platform}:${candidate.id}`,
-                  label: `${candidate.label || candidate.id} · ${t(imagePlatformLabel(candidate.platform))} · ${t(candidate.mode === 'async' ? 'Asynchronous' : 'Realtime')}`,
-                }))}
-                onChange={chooseModel}
+                options={
+                  upscale
+                    ? upscaleModels.map((value) => ({ value, label: value }))
+                    : models.map((candidate) => ({
+                        value: `${candidate.platform}:${candidate.id}`,
+                        label: `${candidate.label || candidate.id} · ${t(imagePlatformLabel(candidate.platform))} · ${t(candidate.mode === 'async' ? 'Asynchronous' : 'Realtime')}`,
+                      }))
+                }
+                onChange={upscale ? setModelId : chooseModel}
                 disabled={
                   busy || activeTask || !tokenId || capabilities.isLoading
                 }
@@ -547,145 +636,211 @@ function WorkbenchSession({ userId }: { userId: number }) {
                   )}
                 </p>
               )}
-              {capabilities.data && !models.length && (
-                <p role='status' className='text-muted-foreground text-sm'>
-                  {t('No executable image model is available')}
-                </p>
-              )}
-            </div>
-            <div className='space-y-3 border-b p-5 sm:p-6'>
-              <Label htmlFor='image-prompt'>{t('Prompt')}</Label>
-              <Textarea
-                id='image-prompt'
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                placeholder={t(
-                  'Describe your image, its light, materials and composition'
+              {capabilities.data &&
+                !(upscale ? upscaleModels.length : models.length) && (
+                  <p role='status' className='text-muted-foreground text-sm'>
+                    {upscale
+                      ? t('No executable upscale model is available')
+                      : t('No executable image model is available')}
+                  </p>
                 )}
-                className='bg-background/60 min-h-36 resize-y text-sm leading-relaxed'
-                required
-                disabled={busy || activeTask}
-              />
             </div>
+            {!upscale && (
+              <div className='space-y-3 border-b p-5 sm:p-6'>
+                <Label htmlFor='image-prompt'>{t('Prompt')}</Label>
+                <Textarea
+                  id='image-prompt'
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  placeholder={t(
+                    'Describe your image, its light, materials and composition'
+                  )}
+                  className='bg-background/60 min-h-36 resize-y text-sm leading-relaxed'
+                  required
+                  disabled={busy || activeTask}
+                />
+              </div>
+            )}
             <ImageReferenceInput
               parts={parts}
-              onChange={setParts}
+              onChange={(next) => {
+                if (sourcePreview.current) {
+                  URL.revokeObjectURL(sourcePreview.current)
+                  sourcePreview.current = ''
+                }
+                setParts(next)
+              }}
               onUpload={loadReferences}
               disabled={busy || activeTask || loadingReferences}
+              single={upscale}
             />
-            <div className='space-y-4 border-b p-5 sm:p-6'>
-              <h4 className='flex items-center gap-2 text-sm font-medium'>
-                <SlidersHorizontal
-                  className='text-muted-foreground size-4'
-                  aria-hidden='true'
+            {upscale ? (
+              <div className='space-y-3 border-b p-5 sm:p-6'>
+                <Label id='upscale-factor-label' htmlFor='upscale-factor'>
+                  {t('Scale factor')}
+                </Label>
+                <Input
+                  id='upscale-factor'
+                  type='number'
+                  min={1}
+                  max={4}
+                  step={0.1}
+                  inputMode='decimal'
+                  value={scale}
+                  onChange={(event) => setScale(event.target.value)}
+                  disabled={busy || activeTask}
+                  aria-describedby='upscale-factor-hint'
+                  aria-invalid={upscaleScale === null}
                 />
-                {t('Generation settings')}
-              </h4>
-              <div className='grid grid-cols-2 gap-3'>
-                {dimensionOptions.resolutions && (
-                  <ImageSelect
-                    label={t('Resolution')}
-                    value={resolution}
-                    options={options(dimensionOptions.resolutions)}
-                    onChange={setResolution}
-                    disabled={
-                      busy || activeTask || !dimensionOptions.resolutions.length
-                    }
-                  />
-                )}
-                {dimensionOptions.ratios && (
-                  <ImageSelect
-                    label={t('Aspect Ratio')}
-                    value={ratio}
-                    options={options(dimensionOptions.ratios)}
-                    onChange={setRatio}
-                    disabled={busy || activeTask}
-                  />
-                )}
-              </div>
-              {dimensions && (
-                <p role='status' className='text-muted-foreground text-sm'>
-                  {t('Submitted size: {{size}}', {
-                    size:
-                      dimensions.size === 'auto' ? t('Auto') : dimensions.size,
-                  })}
-                  {dimensions.approximate && (
-                    <>
-                      {' '}
-                      {t(
-                        'The selected aspect ratio is approximated by this size.'
-                      )}
-                    </>
-                  )}
+                <p
+                  id='upscale-factor-hint'
+                  className='text-muted-foreground text-xs'
+                >
+                  {t('Use a scale from 1 to 4 in steps of 0.1.')}
                 </p>
-              )}
-              {model?.capability.qualities?.length &&
-              (!isTabtab || supportedParameters.includes('quality')) ? (
-                <ImageSelect
-                  label={t('Quality')}
-                  value={quality}
-                  options={[
-                    { value: '', label: t('Default') },
-                    ...options(model.capability.qualities),
-                  ]}
-                  onChange={setQuality}
+                <RadioGroup
+                  value={upscaleScale === null ? '' : String(upscaleScale)}
+                  onValueChange={(value) => setScale(String(value))}
+                  aria-labelledby='upscale-factor-label'
+                  className='grid-cols-2 sm:grid-cols-4'
                   disabled={busy || activeTask}
-                />
-              ) : null}
-              {model?.capability.formats?.length &&
-              (!isTabtab || supportedParameters.includes('output_format')) ? (
-                <ImageSelect
-                  label={t('Output format')}
-                  value={format}
-                  options={[
-                    { value: '', label: t('Default') },
-                    ...options(model.capability.formats),
-                  ]}
-                  onChange={setFormat}
-                  disabled={busy || activeTask}
-                />
-              ) : null}
-              {model?.capability.backgrounds?.length &&
-              (!isTabtab || supportedParameters.includes('background')) ? (
-                <ImageSelect
-                  label={t('Background')}
-                  value={background}
-                  options={[
-                    { value: '', label: t('Default') },
-                    ...options(model.capability.backgrounds),
-                  ]}
-                  onChange={setBackground}
-                  disabled={busy || activeTask}
-                />
-              ) : null}
-              {model &&
-                model.capability.max_output_images > 1 &&
-                model.protocol !== 'gemini_native' &&
-                (model.provider || model.platform !== 'gemini') && (
-                  <div className='space-y-2'>
-                    <Label htmlFor='image-count'>{t('Image count')}</Label>
-                    <Input
-                      id='image-count'
-                      type='number'
-                      min={1}
-                      max={Math.min(128, model.capability.max_output_images)}
-                      value={count}
-                      onChange={(event) => setCount(event.target.valueAsNumber)}
+                >
+                  {['1', '2', '3', '4'].map((value) => (
+                    <Label
+                      key={value}
+                      htmlFor={`upscale-factor-${value}`}
+                      className='has-[[data-checked]]:border-primary flex min-h-11 justify-center gap-2 rounded-lg border tabular-nums'
+                    >
+                      <RadioGroupItem
+                        id={`upscale-factor-${value}`}
+                        value={value}
+                      />
+                      {value}×
+                    </Label>
+                  ))}
+                </RadioGroup>
+              </div>
+            ) : (
+              <div className='space-y-4 border-b p-5 sm:p-6'>
+                <h4 className='flex items-center gap-2 text-sm font-medium'>
+                  <SlidersHorizontal
+                    className='text-muted-foreground size-4'
+                    aria-hidden='true'
+                  />
+                  {t('Generation settings')}
+                </h4>
+                <div className='grid grid-cols-2 gap-3'>
+                  {dimensionOptions.resolutions && (
+                    <ImageSelect
+                      label={t('Resolution')}
+                      value={resolution}
+                      options={options(dimensionOptions.resolutions)}
+                      onChange={setResolution}
+                      disabled={
+                        busy ||
+                        activeTask ||
+                        !dimensionOptions.resolutions.length
+                      }
+                    />
+                  )}
+                  {dimensionOptions.ratios && (
+                    <ImageSelect
+                      label={t('Aspect Ratio')}
+                      value={ratio}
+                      options={options(dimensionOptions.ratios)}
+                      onChange={setRatio}
                       disabled={busy || activeTask}
                     />
-                  </div>
+                  )}
+                </div>
+                {dimensions && (
+                  <p role='status' className='text-muted-foreground text-sm'>
+                    {t('Submitted size: {{size}}', {
+                      size:
+                        dimensions.size === 'auto'
+                          ? t('Auto')
+                          : dimensions.size,
+                    })}
+                    {dimensions.approximate && (
+                      <>
+                        {' '}
+                        {t(
+                          'The selected aspect ratio is approximated by this size.'
+                        )}
+                      </>
+                    )}
+                  </p>
                 )}
-            </div>
+                {model?.capability.qualities?.length &&
+                (!isTabtab || supportedParameters.includes('quality')) ? (
+                  <ImageSelect
+                    label={t('Quality')}
+                    value={quality}
+                    options={[
+                      { value: '', label: t('Default') },
+                      ...options(model.capability.qualities),
+                    ]}
+                    onChange={setQuality}
+                    disabled={busy || activeTask}
+                  />
+                ) : null}
+                {model?.capability.formats?.length &&
+                (!isTabtab || supportedParameters.includes('output_format')) ? (
+                  <ImageSelect
+                    label={t('Output format')}
+                    value={format}
+                    options={[
+                      { value: '', label: t('Default') },
+                      ...options(model.capability.formats),
+                    ]}
+                    onChange={setFormat}
+                    disabled={busy || activeTask}
+                  />
+                ) : null}
+                {model?.capability.backgrounds?.length &&
+                (!isTabtab || supportedParameters.includes('background')) ? (
+                  <ImageSelect
+                    label={t('Background')}
+                    value={background}
+                    options={[
+                      { value: '', label: t('Default') },
+                      ...options(model.capability.backgrounds),
+                    ]}
+                    onChange={setBackground}
+                    disabled={busy || activeTask}
+                  />
+                ) : null}
+                {model &&
+                  model.capability.max_output_images > 1 &&
+                  model.protocol !== 'gemini_native' &&
+                  (model.provider || model.platform !== 'gemini') && (
+                    <div className='space-y-2'>
+                      <Label htmlFor='image-count'>{t('Image count')}</Label>
+                      <Input
+                        id='image-count'
+                        type='number'
+                        min={1}
+                        max={Math.min(128, model.capability.max_output_images)}
+                        value={count}
+                        onChange={(event) =>
+                          setCount(event.target.valueAsNumber)
+                        }
+                        disabled={busy || activeTask}
+                      />
+                    </div>
+                  )}
+              </div>
+            )}
             <div className='bg-muted/15 space-y-3 p-5 sm:p-6'>
               <Button
                 type='submit'
                 className='h-11 w-full gap-2 rounded-xl shadow-sm'
                 disabled={
-                  !model ||
+                  !canSubmit ||
                   busy ||
                   activeTask ||
                   loadingReferences ||
-                  dimensionOptions.resolutions?.length === 0
+                  (!upscale && dimensionOptions.resolutions?.length === 0)
                 }
               >
                 {busy || activeTask || loadingReferences ? (
@@ -702,7 +857,7 @@ function WorkbenchSession({ userId }: { userId: number }) {
                 {!busy &&
                   !activeTask &&
                   !loadingReferences &&
-                  t('Generate image')}
+                  (upscale ? t('Upscale image') : t('Generate image'))}
               </Button>
               {submissionError && (
                 <div role='alert' className='text-destructive text-sm'>
@@ -720,11 +875,13 @@ function WorkbenchSession({ userId }: { userId: number }) {
                   )}
                 </div>
               )}
-              <p className='text-muted-foreground text-xs leading-relaxed'>
-                {t(
-                  'Realtime images are saved on this device. Async images remain in your task center.'
-                )}
-              </p>
+              {!upscale && (
+                <p className='text-muted-foreground text-xs leading-relaxed'>
+                  {t(
+                    'Realtime images are saved on this device. Async images remain in your task center.'
+                  )}
+                </p>
+              )}
             </div>
           </form>
           <section
@@ -818,9 +975,13 @@ function WorkbenchSession({ userId }: { userId: number }) {
                   <EmptyState
                     icon={ImageIcon}
                     title={t('Your images will appear here')}
-                    description={t(
-                      'Describe your image, its light, materials and composition'
-                    )}
+                    description={
+                      upscale
+                        ? undefined
+                        : t(
+                            'Describe your image, its light, materials and composition'
+                          )
+                    }
                     className='bg-card/85 m-4 min-h-0 max-w-sm rounded-2xl border p-6 shadow-sm sm:p-8'
                   />
                 </div>

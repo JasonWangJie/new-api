@@ -111,6 +111,7 @@ export type ImageCapabilities = {
   capability_version: string
   gateway_base_url: string
   models: ImageModel[]
+  upscale_models?: string[]
   video_models?: VideoModel[]
   image_providers?: string[]
   platforms: {
@@ -198,6 +199,7 @@ export type ImageTask = {
   refunded_cost?: number | null
   prompt_summary: string
   requested_size: string
+  scale?: number
   requested_resolution?: string
   actual_size: string
   aspect_ratio: string

@@ -40,6 +40,17 @@ afterEach(async () => {
   i18next.removeResourceBundle('zhTW', 'translation')
 })
 
+test('links to the upscale guide and explains fractional scales and the upload fallback', () => {
+  render(<AsyncImageGuide />)
+
+  expect(
+    screen.getByRole('link', { name: 'Image upscale API docs' })
+  ).toHaveAttribute('href', '/image-upscale-api-docs')
+  expect(
+    screen.getByText(/scales from 1\.0 to 4\.0 in steps of 0\.1/)
+  ).toHaveTextContent('If an image URL fails, upload the original image.')
+})
+
 test('one example per image or video scenario uses a model placeholder and copies only its request', async () => {
   render(<AsyncImageGuide />)
   const scenarios = [

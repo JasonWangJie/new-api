@@ -481,6 +481,10 @@ func SaveImageChannelPool(c *gin.Context) {
 			return
 		}
 	}
+	if input.Mode == "model_resolution" && input.MediaType != "video" && service.IsImageUpscaleModel(input.Model) {
+		imageManagementError(c, http.StatusBadRequest, errors.New("Image upscale requires a model-only channel pool"))
+		return
+	}
 	if input.Mode != "model" && input.Resolution != "1K" && input.Resolution != "2K" && input.Resolution != "4K" {
 		imageManagementError(c, 400, errors.New("Invalid pool resolution"))
 		return

@@ -12,6 +12,7 @@ type ImageCapability struct {
 	Parameters     []string `json:"supported_parameters,omitempty"`
 	EditFormat     string   `json:"edit_format,omitempty"`
 	Edit           bool     `json:"supports_edit"`
+	Upscale        bool     `json:"supports_upscale,omitempty"`
 	ReferenceField string   `json:"reference_field,omitempty"`
 	// These adaptor contracts are host-only admission facts, not client options.
 	Mask                    bool `json:"-"`

@@ -837,7 +837,7 @@ func invokeAsyncImageTask(ctx context.Context, task *model.AsyncImageTask, cfg I
 		if policyPlatform == "" {
 			policyPlatform = request.Platform
 		}
-		legacyTimeout := capability.Provider != constant.HuahuoImagePluginKey && livePolicy.LegacyTimeoutEnabled && slices.Contains(livePolicy.LegacyTimeoutScopeKeys, ImageIdentityHash(task.Group, policyPlatform)) && (request.MixedRouting == nil || cfg.MixedTimeoutRetryEnabled)
+		legacyTimeout := request.Kind != AsyncImageKindUpscale && capability.Provider != constant.HuahuoImagePluginKey && livePolicy.LegacyTimeoutEnabled && slices.Contains(livePolicy.LegacyTimeoutScopeKeys, ImageIdentityHash(task.Group, policyPlatform)) && (request.MixedRouting == nil || cfg.MixedTimeoutRetryEnabled)
 		attempts = append(attempts, ImageChannelAttempt{AuditVersion: 1, Decision: &selection, Provider: capability.Provider, Protocol: capability.Protocol, UpstreamModel: upstreamModel, ChannelId: channel.Id, KeyFingerprint: account.Fingerprint, CredentialFingerprint: account.CredentialFingerprint, RetryOnTimeout: legacyTimeout, RetryReferenceTimeoutLocally: channel.GetSetting().ImageReferenceTimeoutRetrySameChannel, KeyIndex: account.Index, StartedAt: now, ReferenceMode: mode, ReferenceFallback: referenceFallback})
 		encoded, err := common.Marshal(attempts)
 		if err != nil {
@@ -921,7 +921,7 @@ func invokeAsyncImageTask(ctx context.Context, task *model.AsyncImageTask, cfg I
 				return errImageRetryPolicyChanged
 			}
 			if checkpoint.Pending || checkpoint.BuiltinPending {
-				current, err := evaluateImageRetryPolicy(policy, checkpoint.Fact, checkpoint.State)
+				current, err := evaluateImageRetryPolicy(policy, *task, checkpoint.Fact, checkpoint.State)
 				if err != nil {
 					return fmt.Errorf("%w: %v", errImageRetryPolicyChanged, err)
 				}
@@ -957,7 +957,8 @@ func invokeAsyncImageTask(ctx context.Context, task *model.AsyncImageTask, cfg I
 			if err := model.DB.WithContext(ctx).Where("task_id = ? AND lease_token = ?", task.TaskId, task.LeaseToken).Take(task).Error; err != nil {
 				return err
 			}
-			nextPoll := min(time.Now().Unix()+int64(cfg.PollInterval), model.AsyncImageExecutionDeadline(*task, cfg.ExecutionTimeout))
+			delay := max(time.Duration(cfg.PollInterval)*time.Second, min(pending.RetryAfter, time.Duration(cfg.RetryAfterMax)*time.Second))
+			nextPoll := min(time.Now().Unix()+int64(delay/time.Second), model.AsyncImageExecutionDeadline(*task, cfg.ExecutionTimeout))
 			return model.ScheduleAsyncImagePoll(context.WithoutCancel(ctx), *task, nextPoll, "upstream_pending", "")
 		}
 		if task.DispatchedAt == 0 && task.UpstreamTaskId == "" && task.UpstreamSucceededAt == 0 {
@@ -1209,14 +1210,14 @@ func buildImageFailurePlan(ctx context.Context, task model.AsyncImageTask, failu
 		updates["retry_count"] = task.RetryCount
 	}
 	livePolicy := mediaretry.Policy{}
-	if canEvaluateImageRetryPolicy(policyCheckpoint.Fact) {
+	if canEvaluateImageRetryPolicy(policyCheckpoint.Fact) && !(task.RequestType == AsyncImageKindUpscale && failure.UpstreamTerminal) {
 		if policyOverride == nil {
 			livePolicy, policyErr = GetMediaRetryPolicy(ctx)
 		} else {
 			livePolicy = *policyOverride
 		}
 		if policyErr == nil {
-			policyCheckpoint.Decision, policyErr = evaluateImageRetryPolicy(livePolicy, policyCheckpoint.Fact, policyCheckpoint.State)
+			policyCheckpoint.Decision, policyErr = evaluateImageRetryPolicy(livePolicy, task, policyCheckpoint.Fact, policyCheckpoint.State)
 		}
 	}
 	if policyErr != nil {
@@ -1414,7 +1415,7 @@ func buildImageFailurePlan(ctx context.Context, task model.AsyncImageTask, failu
 		resubmit := task.UpstreamTaskId == ""
 		if failure.UpstreamTerminal || submissionResponseRetry {
 			resubmit = false
-			if !huahuoDispatched && !compatibilityFailure && (failure.Code == 602 || failure.Code == 603 || failure.Code == 605 || failure.Code == 606) {
+			if !huahuoDispatched && task.RequestType != AsyncImageKindUpscale && !compatibilityFailure && (failure.Code == 602 || failure.Code == 603 || failure.Code == 605 || failure.Code == 606) {
 				var err error
 				resubmit, err = canRetryAsyncImageSubmission(ctx, task, cfg)
 				if err != nil {

@@ -265,6 +265,10 @@ export function imageTaskCost(task: ImageTask): number | null {
 }
 
 export function imageTaskSpecifications(task: ImageTask): string {
+  if (task.request_type === 'upscale') {
+    const scale = task.scale == null ? task.requested_size : `${task.scale}×`
+    return [scale, task.actual_size].filter(Boolean).join(' · ') || '—'
+  }
   const requested = task.requested_resolution || task.requested_size
   if (requested && task.actual_size && requested !== task.actual_size) {
     return `${requested} → ${task.actual_size}`

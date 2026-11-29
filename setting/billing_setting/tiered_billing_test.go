@@ -2,15 +2,56 @@ package billing_setting
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestImageUpscalePricingUsesNextWholeNumberBracket(t *testing.T) {
+	const expression = `param("scale") <= 1 ? tier("1x", fixed(0)) :
+param("scale") <= 2 ? tier("2x", fixed(0.02)) :
+param("scale") <= 3 ? tier("3x", fixed(0.03)) :
+tier("4x", fixed(0.04))`
+	require.NoError(t, ValidateImageUpscalePricing(expression))
+	for _, tc := range []struct {
+		scale float64
+		tier  string
+		cost  float64
+	}{
+		{1, "1x", 0},
+		{1.1, "2x", 20000},
+		{2, "2x", 20000},
+		{2.1, "3x", 30000},
+		{3, "3x", 30000},
+		{3.1, "4x", 40000},
+		{4, "4x", 40000},
+	} {
+		t.Run(fmt.Sprint(tc.scale), func(t *testing.T) {
+			body, err := common.Marshal(map[string]float64{"scale": tc.scale})
+			require.NoError(t, err)
+			cost, trace, err := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Body: body})
+			require.NoError(t, err)
+			assert.Equal(t, tc.tier, trace.MatchedTier)
+			assert.Equal(t, tc.cost, cost)
+			assert.Equal(t, billingexpr.BillingUnitRequest, trace.BillingUnit)
+		})
+	}
+	for _, bad := range []string{
+		strings.Replace(expression, "<= 2", "< 2", 1),
+		strings.Replace(expression, "fixed(0.04)", "p", 1),
+		strings.Replace(expression, "fixed(0.04)", "fixed(1e20)", 1),
+		strings.Replace(expression, "fixed(0.04)", "fixed(-0.01)", 1),
+	} {
+		assert.Error(t, ValidateImageUpscalePricing(bad))
+	}
+}
 
 func TestSmokeTestTaskExprValidatesDeclaredUsageVectors(t *testing.T) {
 	videoSchema := map[string]jsplugin.UsageFieldSchema{

@@ -1976,3 +1976,211 @@ func TestAsyncImagePublicAdmissionRecoveryAndIsolation(t *testing.T) {
 	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).Update("status", common.UserStatusDisabled).Error)
 	assert.Equal(t, 401, request("GET", "/v1/images/tasks_async/"+payload.TaskId, "", "", token.Key).Code)
 }
+func TestAsyncImageUpscalePublicContract(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldDB, oldLogs, oldRedis := model.DB, model.LOG_DB, common.RDB
+	oldEnabled, oldCache, oldConsume := common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled
+	oldEstimate, oldFreeze, oldExecute := service.EstimateAsyncImageQuotaFunc, service.FreezeAsyncImageBillingFunc, service.ExecuteAsyncImageFunc
+	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RDB = oldDB, oldLogs, oldRedis
+		common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled = oldEnabled, oldCache, oldConsume
+		service.EstimateAsyncImageQuotaFunc, service.FreezeAsyncImageBillingFunc, service.ExecuteAsyncImageFunc = oldEstimate, oldFreeze, oldExecute
+		common.SetDatabaseTypes(mainType, logType)
+	})
+	dialect := common.DatabaseTypeSQLite
+	switch {
+	case os.Getenv("ASYNC_IMAGE_TEST_MYSQL_DSN") != "":
+		dialect = common.DatabaseTypeMySQL
+	case os.Getenv("ASYNC_IMAGE_TEST_PG_DSN") != "":
+		dialect = common.DatabaseTypePostgreSQL
+	}
+	model.DB, model.LOG_DB = imageRouterDatabase(t, "main"), imageRouterDatabase(t, "logs")
+	common.SetDatabaseTypes(dialect, dialect)
+	imageLogs := model.LOG_DB
+	t.Setenv("LOG_SQL_DSN", "")
+	master := common.IsMasterNode
+	common.IsMasterNode = false
+	initErr := model.InitLogDB()
+	common.IsMasterNode = master
+	require.NoError(t, initErr)
+	model.LOG_DB = imageLogs
+	redisClient := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { require.NoError(t, redisClient.Close()) })
+	common.RDB, common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled = redisClient, true, false, true
+	service.EstimateAsyncImageQuotaFunc, service.FreezeAsyncImageBillingFunc = relay.EstimateAsyncImageQuota, relay.FreezeAsyncImageBilling
+	t.Setenv("ASYNC_IMAGE_PAYLOAD_KEYS", "test:"+base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32)))
+	t.Setenv("ASYNC_IMAGE_ACTIVE_KEY_ID", "test")
+
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.CanvasGrant{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.QuotaData{}, &model.MediaInputObject{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.MigrateImageLogs(model.LOG_DB))
+	require.NoError(t, model.MigrateImageModels(model.DB))
+	require.NoError(t, model.MigrateImageModels(model.DB))
+	cfg := service.DefaultImageRuntimeConfig()
+	cfg.AsyncEnabled = true
+	require.NoError(t, service.SaveImageRuntimeConfig(t.Context(), cfg))
+	_, err := service.SaveImageStorageProfile(t.Context(), model.ImageStorageProfile{Class: "temporary", Backend: "local", Provider: "local", Root: t.TempDir(), Active: true}, nil)
+	require.NoError(t, err)
+
+	const upscaleModel = "upscale-lanczos"
+	const initialQuota = 10000
+	const expression = `param("scale") <= 1 ? tier("1x", fixed(0.001)) : param("scale") <= 2 ? tier("2x", fixed(0.002)) : param("scale") <= 3 ? tier("3x", fixed(0.003)) : tier("4x", fixed(0.004))`
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	oldSettings := *settings
+	t.Cleanup(func() { *settings = oldSettings })
+	settings.BillingMode = map[string]string{upscaleModel: billing_setting.BillingModeTieredExpr}
+	settings.BillingExpr = map[string]string{upscaleModel: expression}
+	policy := model.ImageGroupPolicy{PolicyKey: service.ImageIdentityHash("default", "openai"), Group: "default", Platform: "openai", Enabled: true, AsyncEnabled: true, PoolMode: "model", Models: `[{"id":"upscale-lanczos","max_output_images":1,"max_reference_images":1}]`, Version: 1}
+	require.NoError(t, model.DB.Create(&policy).Error)
+	channel := model.Channel{Key: "test-upscale-channel", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Models: upscaleModel, Group: "default"}
+	channel.SetOtherSettings(relaydto.ChannelOtherSettings{ImageUpscaleEnabled: true})
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: upscaleModel, ChannelId: channel.Id, Enabled: true}).Error)
+	user := model.User{Username: "upscale-image-api", AffCode: "upimg", Group: "default", Status: common.UserStatusEnabled, Quota: initialQuota}
+	require.NoError(t, model.DB.Create(&user).Error)
+	owner := model.Token{UserId: user.Id, Key: "upscaleimageapiown", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: initialQuota, Group: "default"}
+	other := model.Token{UserId: user.Id, Key: "upscaleimageapiother", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 0, Group: "default"}
+	require.NoError(t, model.DB.Create(&owner).Error)
+	require.NoError(t, model.DB.Create(&other).Error)
+
+	engine := gin.New()
+	SetAsyncImagePublicRouter(engine)
+	engine.GET("/workbench/:token_id", func(c *gin.Context) {
+		c.Set("id", user.Id)
+		controller.GetImageWorkbenchCapabilities(c)
+	})
+	send := func(method, path, contentType, token, idempotencyKey string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(method, path, bytes.NewReader(body))
+		request.Header.Set("Authorization", "Bearer sk-"+token)
+		request.Header.Set("Content-Type", contentType)
+		request.Header.Set("Idempotency-Key", idempotencyKey)
+		engine.ServeHTTP(recorder, request)
+		return recorder
+	}
+	pngBytes := func(width, height int) []byte {
+		t.Helper()
+		var original bytes.Buffer
+		require.NoError(t, png.Encode(&original, image.NewRGBA(image.Rect(0, 0, width, height))))
+		return original.Bytes()
+	}
+	original := pngBytes(10, 8)
+	post := func(token, scale, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		require.NoError(t, form.WriteField("model", upscaleModel))
+		require.NoError(t, form.WriteField("scale", scale))
+		file, err := form.CreateFormFile("image", "source.png")
+		require.NoError(t, err)
+		_, err = file.Write(original)
+		require.NoError(t, err)
+		require.NoError(t, form.Close())
+		return send(http.MethodPost, service.AsyncImageUpscalePath, form.FormDataContentType(), token, key, body.Bytes())
+	}
+
+	capabilities := send(http.MethodGet, "/workbench/"+strconv.Itoa(owner.Id), "", "", "", nil)
+	require.Equal(t, http.StatusOK, capabilities.Code, capabilities.Body.String())
+	assert.Contains(t, capabilities.Body.String(), `"upscale_models":["upscale-lanczos"]`)
+	for _, scale := range []string{"0.9", "1.05", "4.1"} {
+		assert.Equal(t, http.StatusBadRequest, post(owner.Key, scale, "invalid-"+scale).Code)
+	}
+	assert.Equal(t, http.StatusForbidden, post(other.Key, "1", "low-funds").Code)
+	ordinary := send(http.MethodPost, "/v1/images/generations_async", "application/json", owner.Key, "", []byte(`{"model":"upscale-lanczos","prompt":"a landscape"}`))
+	require.GreaterOrEqual(t, ordinary.Code, 400, ordinary.Body.String())
+
+	created := post(owner.Key, "1.4", "upscale-request")
+	require.Equal(t, http.StatusAccepted, created.Code, created.Body.String())
+	var response struct {
+		TaskID   string `json:"task_id"`
+		QueryURL string `json:"query_url"`
+	}
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &response))
+	require.NotEmpty(t, response.TaskID)
+	taskPath := service.AsyncImageUpscalePath + "/" + response.TaskID
+	assert.True(t, strings.HasSuffix(response.QueryURL, taskPath))
+	assert.Equal(t, response.QueryURL, created.Header().Get("Location"))
+	replayed := post(owner.Key, "1.40", "upscale-request")
+	require.Equal(t, 202, replayed.Code, replayed.Body.String())
+	assert.Equal(t, "true", replayed.Header().Get("X-Idempotency-Replayed"))
+	assert.JSONEq(t, created.Body.String(), replayed.Body.String())
+	assert.Equal(t, http.StatusConflict, post(owner.Key, "2", "upscale-request").Code)
+	assert.Equal(t, http.StatusUnauthorized, send(http.MethodGet, taskPath, "", "unknown", "", nil).Code)
+	assert.Equal(t, http.StatusNotFound, send(http.MethodGet, taskPath, "", other.Key, "", nil).Code)
+	assert.Equal(t, http.StatusNotFound, send(http.MethodGet, "/v1/media/tasks_async/"+response.TaskID, "", owner.Key, "", nil).Code)
+
+	// Mock only the supplier output. Use the real frozen price, quota hold,
+	// persisted output and settlement on the chosen database.
+	settings.BillingExpr[upscaleModel] = strings.Replace(expression, "0.002", "0.009", 1)
+	expectedCharge := common.QuotaRound(0.002 * common.QuotaPerUnit)
+	billID := "async-image:" + response.TaskID
+	service.ExecuteAsyncImageFunc = func(ctx context.Context, current model.AsyncImageTask, req service.AsyncImageRequest, _ *model.Channel, _ service.ImageRuntimeConfig, dispatch func() error) (*service.AsyncImageOutput, model.AsyncImageBill, error) {
+		require.NotNil(t, req.Billing)
+		assert.Equal(t, expectedCharge, req.Billing.Price.QuotaToPreConsume)
+		assert.Equal(t, "2x", req.Billing.Tiered.EstimatedTier)
+		require.NoError(t, model.ReserveAsyncImageQuota(ctx, current, expectedCharge, model.ImageFundingSelection{Source: "wallet"}))
+		require.NoError(t, dispatch())
+		data, err := service.ValidateImageBytes(pngBytes(14, 11), "image/png", cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
+		require.NoError(t, err)
+		log, err := common.Marshal(model.Log{UserId: user.Id, TokenId: owner.Id, ChannelId: current.ChannelId, Type: model.LogTypeConsume, Quota: expectedCharge, RequestId: billID, CreatedAt: time.Now().Unix()})
+		require.NoError(t, err)
+		return &service.AsyncImageOutput{Images: []service.ImageBytes{data}}, model.AsyncImageBill{TaskId: current.TaskId, UserId: user.Id, TokenId: owner.Id, ChannelId: current.ChannelId, BillingRequestId: billID, Fingerprint: "upscale-fake-image-bill", Quota: expectedCharge, FundingSource: "wallet", LogPayload: string(log)}, nil
+	}
+	require.NoError(t, service.RunAsyncImageTask(t.Context(), response.TaskID))
+	finished := send(http.MethodGet, taskPath, "", owner.Key, "", nil)
+	require.Equal(t, http.StatusOK, finished.Code, finished.Body.String())
+	var result struct {
+		Status string  `json:"status"`
+		Scale  float64 `json:"scale"`
+		Data   []struct {
+			URL    string `json:"url"`
+			Width  int    `json:"width"`
+			Height int    `json:"height"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(finished.Body.Bytes(), &result))
+	assert.Equal(t, "succeeded", result.Status)
+	assert.Equal(t, 1.4, result.Scale)
+	require.Len(t, result.Data, 1)
+	assert.Equal(t, 14, result.Data[0].Width)
+	assert.Equal(t, 11, result.Data[0].Height)
+	resultURL, err := url.Parse(result.Data[0].URL)
+	require.NoError(t, err)
+	fileResponse := send(http.MethodGet, resultURL.RequestURI(), "", "", "", nil)
+	require.Equal(t, http.StatusOK, fileResponse.Code)
+	assert.Equal(t, pngBytes(14, 11), fileResponse.Body.Bytes())
+	assert.ErrorIs(t, service.RunAsyncImageTask(t.Context(), response.TaskID), model.ErrImageConflict)
+	var balance model.User
+	require.NoError(t, model.DB.Select("quota").Where("id = ?", user.Id).Take(&balance).Error)
+	assert.Equal(t, initialQuota-expectedCharge, balance.Quota)
+	var count int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("request_id = ?", billID).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+
+	rejected := post(owner.Key, "1", "failed-upscale")
+	require.Equal(t, http.StatusAccepted, rejected.Code, rejected.Body.String())
+	var failure struct {
+		TaskID string `json:"task_id"`
+	}
+	require.NoError(t, common.Unmarshal(rejected.Body.Bytes(), &failure))
+	service.ExecuteAsyncImageFunc = func(ctx context.Context, current model.AsyncImageTask, req service.AsyncImageRequest, _ *model.Channel, _ service.ImageRuntimeConfig, dispatch func() error) (*service.AsyncImageOutput, model.AsyncImageBill, error) {
+		require.NotNil(t, req.Billing)
+		require.NoError(t, model.ReserveAsyncImageQuota(ctx, current, req.Billing.Price.QuotaToPreConsume, model.ImageFundingSelection{Source: "wallet"}))
+		require.NoError(t, dispatch())
+		return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 604, InternalCode: "upstream_failed", Message: "Upstream rejected the input", UpstreamTerminal: true}
+	}
+	require.NoError(t, service.RunAsyncImageTask(t.Context(), failure.TaskID))
+	failed := send(http.MethodGet, service.AsyncImageUpscalePath+"/"+failure.TaskID, "", owner.Key, "", nil)
+	require.Equal(t, http.StatusOK, failed.Code, failed.Body.String())
+	assert.Contains(t, failed.Body.String(), `"status":"failed"`)
+	var refunded model.AsyncImageBill
+	require.NoError(t, model.DB.Where("task_id = ?", failure.TaskID).Take(&refunded).Error)
+	assert.Equal(t, "refunded", refunded.Status)
+	require.NoError(t, model.DB.Select("quota").Where("id = ?", user.Id).Take(&balance).Error)
+	assert.Equal(t, initialQuota-expectedCharge, balance.Quota)
+	var remaining model.Token
+	require.NoError(t, model.DB.Select("remain_quota").Where("id = ?", owner.Id).Take(&remaining).Error)
+	assert.Equal(t, initialQuota-expectedCharge, remaining.RemainQuota)
+}

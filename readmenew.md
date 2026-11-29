@@ -1,5 +1,9 @@
 # new-api 补充说明与功能索引
 
+## 图片超分（2026-11-28，待提交，未发布）
+
+图片工作台支持一张原图和 1.0–4.0 倍小数输入，步长 0.1，并保留四个整数倍率快捷选项。结果进入现有图片任务中心。对外提供独立的 `POST /v1/images/upscales_async` 和 `GET /v1/images/upscales_async/{task_id}`。计费向上取整匹配模型的四档张价。接入文档记录原图下载失败的文件上传回退、上游恢复、发布后渠道与号池配置及售价核算。 [调用文档](web/src/features/docs/data/image-upscale-api.zh.md) · [渠道和计费配置](wiki/03-异步图像系统.md#image-upscale-20261128) · [本月台账](wiki/14-2026年11月代码变更台账.md#image-upscale-20261128)
+
 ## 渠道生图实测支持参考图 URL（2026-11-27，待提交，未发布）
 
 在「渠道管理 → 测试渠道连接 → 模型实测」选择「图像生成」，可在参考图 URL 输入框每行填写一个 URL。提交时忽略空行，按输入顺序带图生成。留空时执行文生图。参考图数量和能力取决于所选渠道和模型。[渠道扩展设置](wiki/08-渠道扩展设置.md#channel-test-reference-images-20261127) · [本月台账](wiki/14-2026年11月代码变更台账.md#channel-test-reference-images-20261127)

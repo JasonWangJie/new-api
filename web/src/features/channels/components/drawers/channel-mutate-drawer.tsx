@@ -138,6 +138,7 @@ import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_STATUS_LABELS,
   CHANNEL_TYPE_NEW_API,
+  CHANNEL_TYPE_OPENAI,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_TASK_PLUGIN,
@@ -287,6 +288,7 @@ const SENSITIVE_FORM_FIELDS = [
   'http_protocol',
   'http2_connection_shards',
   'image_max_reference_images',
+  'image_upscale_enabled',
   'image_reference_transport_mode',
   'video_reference_transport_mode',
   'image_reference_timeout_retry_same_channel',
@@ -2050,6 +2052,31 @@ export function ChannelMutateDrawer({
                   <FormDescription>
                     {t(
                       'Send reference images as HTTPS URLs through the TianYue image generation API. Async tasks keep downloading results to local storage.'
+                    )}
+                  </FormDescription>
+                </div>
+                <FormControl>
+                  <Switch
+                    checked={field.value === true}
+                    onCheckedChange={field.onChange}
+                    disabled={sensitiveLocked || isSubmitting}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+        )}
+        {currentType === CHANNEL_TYPE_OPENAI && (
+          <FormField
+            control={form.control}
+            name='image_upscale_enabled'
+            render={({ field }) => (
+              <FormItem className='flex items-center justify-between gap-4 sm:col-span-2'>
+                <div className='space-y-0.5'>
+                  <FormLabel>{t('Enable image upscale')}</FormLabel>
+                  <FormDescription>
+                    {t(
+                      'Allow this channel to serve its configured upscale models.'
                     )}
                   </FormDescription>
                 </div>

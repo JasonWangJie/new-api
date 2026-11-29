@@ -68,6 +68,9 @@ func PersistAsyncImageCompletion(ctx context.Context, task *model.AsyncImageTask
 		completion.EvaluatedAt = time.Now()
 	}
 	request.Completion = &completion
+	if request.Kind == AsyncImageKindUpscale {
+		request.UpscaleInput = nil
+	}
 	data, err := common.Marshal(request)
 	if err != nil {
 		return err

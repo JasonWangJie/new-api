@@ -395,7 +395,7 @@ func validMediaRetestKey(key string) bool {
 func validMediaRetestPath(mediaType, path string) bool {
 	if mediaType == model.MediaReplayImage {
 		switch path {
-		case "/v1/images/generations_oa", "/v1/images/edits_oa", "/v1/chat/completions_gm", "/v1/images/generations_sc", "/v1/images/generations_async", "/v1/images/edits_async":
+		case "/v1/images/generations_oa", "/v1/images/edits_oa", "/v1/chat/completions_gm", "/v1/images/generations_sc", "/v1/images/generations_async", "/v1/images/edits_async", service.AsyncImageUpscalePath:
 			return true
 		}
 	} else if mediaType == model.MediaReplayVideo {

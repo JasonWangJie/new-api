@@ -30,6 +30,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -69,6 +70,17 @@ func (writer *asyncImageResponseWriter) Write(data []byte) (int, error) {
 func FreezeAsyncImageBilling(ctx context.Context, token model.Token, request service.AsyncImageRequest, group string, selected *model.Channel) (service.MediaBillingSnapshot, error) {
 	if request.Count < 1 || request.Count > dto.MaxImageN {
 		return service.MediaBillingSnapshot{}, errors.New("invalid image count")
+	}
+	upscale := request.Kind == service.AsyncImageKindUpscale
+	if upscale {
+		if request.Count != 1 || request.UpscaleScaleTenths < 10 || request.UpscaleScaleTenths > 40 {
+			return service.MediaBillingSnapshot{}, errors.New("invalid image upscale pricing parameters")
+		}
+		if !service.ImageUpscalePricingConfigured(request.Model) {
+			return service.MediaBillingSnapshot{}, fmt.Errorf("image upscale model %s requires four fixed prices", request.Model)
+		}
+		// Upscaling always uses the public model's price in the selected group.
+		selected = nil
 	}
 	if request.MixedRouting != nil {
 		// A mixed pool has one customer-facing price. Channel mappings and
@@ -157,6 +169,10 @@ func FreezeAsyncImageBilling(ctx context.Context, token model.Token, request ser
 	if err != nil {
 		return service.MediaBillingSnapshot{}, err
 	}
+	if upscale && (info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.EstimatedBillingUnit != billingexpr.BillingUnitRequest ||
+		billing_setting.ValidateImageUpscalePricing(info.TieredBillingSnapshot.ExprString) != nil) {
+		return service.MediaBillingSnapshot{}, errors.New("image upscale pricing changed during admission")
+	}
 	info.PriceData = price
 	if request.Platform == "openai" {
 		if err := service.EstimateImageBillingForRequest(info, request.Count, parsed.(*dto.ImageRequest).BillingParameters != nil && parsed.(*dto.ImageRequest).BillingParameters.PromptExtend != nil && *parsed.(*dto.ImageRequest).BillingParameters.PromptExtend); err != nil {
@@ -188,6 +204,7 @@ type huahuoImageDownloader func(context.Context, string, service.ImageRuntimeCon
 
 func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request service.AsyncImageRequest, channel *model.Channel, cfg service.ImageRuntimeConfig, beforeInvoke func() error, downloadHuahuo huahuoImageDownloader) (*service.AsyncImageOutput, model.AsyncImageBill, error) {
 	huahuo := channel.Type == constant.ChannelTypeTaskPlugin && channel.GetSetting().TaskPluginKey == constant.HuahuoImagePluginKey
+	upscale := request.Kind == service.AsyncImageKindUpscale
 	postprocessParent := request.PostprocessContext
 	if postprocessParent == nil {
 		postprocessParent = context.WithoutCancel(ctx)
@@ -202,7 +219,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 	// A known upstream job has already consumed provider resources. Revoking
 	// submission permissions must not cancel its internal polling or accounting.
 	accepted := task.UpstreamTaskId != "" || request.Completion != nil
-	if request.MixedRouting != nil && !accepted {
+	if request.MixedRouting != nil && !accepted && !upscale {
 		if err := validateMixedImageChannelRequest(*channel, request); err != nil {
 			return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_request", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
 		}
@@ -244,7 +261,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 	c.Set("async_image_upstream_job", func(id string) error {
 		return recordAsyncImageUpstreamJob(ctx, &task, id)
 	})
-	if task.ExecutionProtocol == "openai_images" {
+	if task.ExecutionProtocol == "openai_images" || upscale {
 		request.Platform = "openai"
 	}
 	if task.ExecutionProtocol == "gemini_native" && request.Platform != "gemini" {
@@ -322,7 +339,16 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 	if channelLimit := channel.GetSetting().ImageMaxReferenceBytes; channelLimit != nil && *channelLimit > 0 {
 		referenceCfg.DownloadMaxBytes = min(referenceCfg.DownloadMaxBytes, *channelLimit)
 	}
-	if request.Platform == "openai" {
+	if upscale {
+		parsed = &dto.ImageRequest{Model: request.Model, N: common.GetPointer(uint(1))}
+		nativeBody = []byte("{}")
+		if !accepted && !service.ImageChannelCapability(*channel, request.Model).Upscale {
+			return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_request", Message: "The selected channel does not support image upscaling"}
+		}
+		if request.ReferenceTransportUsed != nil {
+			*request.ReferenceTransportUsed = "local"
+		}
+	} else if request.Platform == "openai" {
 		if channel.Type == constant.ChannelTypeOpenAI {
 			baseURL, err := url.Parse(channel.GetBaseURL())
 			if err == nil && strings.EqualFold(baseURL.Hostname(), "api.openai.com") {
@@ -480,7 +506,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 	if err != nil {
 		return nil, model.AsyncImageBill{}, err
 	}
-	if request.ReferenceTransportUsed != nil {
+	if request.ReferenceTransportUsed != nil && !upscale {
 		switch {
 		case remoteReferences && localReferences:
 			*request.ReferenceTransportUsed = "mixed"
@@ -586,6 +612,10 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 	}
 	info.SetEstimatePromptTokens(estimated)
 	price := info.PriceData
+	if upscale && (request.Billing == nil || request.Billing.Tiered == nil ||
+		request.Billing.Tiered.EstimatedBillingUnit != billingexpr.BillingUnitRequest) {
+		return nil, model.AsyncImageBill{}, errors.New("image upscale task is missing its frozen price")
+	}
 	if request.Billing != nil {
 		price = request.Billing.Price
 		for key, ratio := range request.Billing.Ratios {
@@ -635,7 +665,19 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		dispatched = true
 		return nil
 	}
-	if huahuo {
+	if upscale {
+		if err := helper.ModelMappedHelper(c, info, parsed); err != nil {
+			return nil, model.AsyncImageBill{}, err
+		}
+		resultURL, err := executeUpscaleUpstream(ctx, &task, request, info, upstreamBeforeInvoke)
+		if err != nil {
+			return nil, model.AsyncImageBill{}, err
+		}
+		_, _ = writer.Write([]byte("{}"))
+		c.Set(contextKeyUpstreamAsyncImageURLs, []string{resultURL})
+		c.Set(contextKeyUpstreamAsyncImageProfile, &upscaleDownloadProfile)
+		usage = &dto.Usage{UsageSource: "upstream_async"}
+	} else if huahuo {
 		if err := helper.ModelMappedHelper(c, info, parsed); err != nil {
 			return nil, model.AsyncImageBill{}, err
 		}
@@ -923,7 +965,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		}
 	}
 	billingBody := nativeBody
-	if request.MixedRouting != nil {
+	if request.MixedRouting != nil || upscale {
 		billingBody = encodedFacts
 	}
 	completion := service.AsyncImageCompletion{
@@ -1052,7 +1094,7 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 		c.Set(contextKeyUpstreamAsyncImageProfile, profile)
 		c.Set(contextKeyUpstreamAsyncImageURLs, urls)
 		publicURLs := make([]string, 0, len(urls))
-		if len(profile.Poll.Response.DownloadHeaders) == 0 {
+		if request.Kind != service.AsyncImageKindUpscale && len(profile.Poll.Response.DownloadHeaders) == 0 {
 			for _, resultURL := range urls {
 				if !service.PublicUpstreamAsyncResultURL(resultURL) {
 					publicURLs = nil
@@ -1069,7 +1111,7 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 			}
 		}
 		download := service.DownloadUpstreamAsyncImages
-		if info.ChannelType == constant.ChannelTypeTabTab || info.ChannelType == constant.ChannelTypeNewAPI && info.ChannelSetting.TianyueMediaCompatibility {
+		if request.Kind != service.AsyncImageKindUpscale && (info.ChannelType == constant.ChannelTypeTabTab || info.ChannelType == constant.ChannelTypeNewAPI && info.ChannelSetting.TianyueMediaCompatibility) {
 			download = service.DownloadTianyueImages
 		}
 		images, err = download(ctx, urls, profile, info.ChannelBaseUrl, info.ChannelSetting.Proxy, service.UpstreamAsyncTemplateContext{
@@ -1092,6 +1134,12 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 	}
 	if err != nil {
 		return nil, model.AsyncImageBill{}, classifyAsyncImageOutputFailure(task, err)
+	}
+	if request.Kind == service.AsyncImageKindUpscale {
+		if err := validateAsyncImageUpscaleOutput(request, images); err != nil {
+			return nil, model.AsyncImageBill{}, err
+		}
+		images[0].SourceURL = ""
 	}
 	usage := completion.Usage
 	if usage == nil {
@@ -1138,7 +1186,7 @@ func recordAsyncImageUpstreamJob(ctx context.Context, task *model.AsyncImageTask
 		*task = current
 		return nil
 	}
-	if current.UpstreamTaskId != "" {
+	if current.UpstreamTaskId != "" && (current.RequestType != service.AsyncImageKindUpscale || current.UpstreamTaskId != current.UpscaleSubmissionHandle()) {
 		return model.ErrImageConflict
 	}
 	if err := model.TransitionImageTask(ctx, current, map[string]any{"upstream_task_id": id}, "upstream_accepted", "", ""); err != nil {

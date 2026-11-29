@@ -10,8 +10,17 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
+
+func ImageUpscalePricingConfigured(modelName string) bool {
+	if !common.IsImageUpscaleModel(modelName) || billing_setting.GetBillingMode(modelName) != billing_setting.BillingModeTieredExpr {
+		return false
+	}
+	expression, ok := billing_setting.GetBillingExpr(modelName)
+	return ok && billing_setting.ValidateImageUpscalePricing(expression) == nil
+}
 
 // FixAsyncImageBill evaluates the captured price configuration exactly once.
 // It has no debit, log-store write, or additive cache update. An expression
@@ -20,6 +29,11 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 	count := len(images)
 	if info == nil || usage == nil || count < 1 || count > dto.MaxImageN || info.Billing != nil {
 		return model.AsyncImageBill{}, errors.New("invalid deferred image billing context")
+	}
+	upscale := requestFacts.Kind == AsyncImageKindUpscale
+	if upscale && (count != 1 || requestFacts.UpscaleScaleTenths < 10 || requestFacts.UpscaleScaleTenths > 40 ||
+		info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.EstimatedBillingUnit != billingexpr.BillingUnitRequest) {
+		return model.AsyncImageBill{}, errors.New("invalid image upscale billing context")
 	}
 	// Outbound billing preparation has already captured the effective prompt
 	// extension flag, including frozen channel overrides. Refresh only quantity;
@@ -61,6 +75,10 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 		result, err := billingexpr.ComputeTieredQuotaWithRequest(snapshot, params, request)
 		if err != nil {
 			return model.AsyncImageBill{}, err
+		}
+		if upscale && (result.BillingUnit != billingexpr.BillingUnitRequest || result.MatchedTier != snapshot.EstimatedTier ||
+			result.ActualQuotaAfterGroup != snapshot.EstimatedQuotaAfterGroup || result.Clamp != nil) {
+			return model.AsyncImageBill{}, errors.New("image upscale settlement does not match its frozen price")
 		}
 		if result.ImageCount != nil && result.BillingUnit == billingexpr.BillingUnitRequest {
 			// Evaluate image-count expressions against each actual specification.
@@ -118,6 +136,13 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 	other.SetPublic("async_image", true)
 	other.SetPublic("image_count", count)
 	other.SetPublic("image_billing_specifications", specifications)
+	content := fmt.Sprintf("异步图片生成，数量 %d", count)
+	if upscale {
+		scale := float64(requestFacts.UpscaleScaleTenths) / 10
+		other.SetPublic("operation", AsyncImageKindUpscale)
+		other.SetPublic("scale", scale)
+		content = fmt.Sprintf("异步图片超分，倍率 %g×", scale)
+	}
 	if c.GetString("async_image_result_source") == "upstream" {
 		other.SetPublic("result_source", "upstream")
 		other.SetPublic("image_billing_specification_source", "request")
@@ -138,7 +163,7 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 	if err := model.DB.WithContext(c.Request.Context()).Where("id = ?", task.UserId).Take(&user).Error; err != nil {
 		return model.AsyncImageBill{}, err
 	}
-	log := model.Log{UserId: task.UserId, Username: user.Username, TokenId: task.TokenId, TokenName: c.GetString("token_name"), ChannelId: task.ChannelId, Type: model.LogTypeConsume, ModelName: info.GetBillingModelName(), CreatedAt: time.Now().Unix(), Quota: summary.Quota, PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, UseTime: int(time.Since(info.StartTime).Seconds()), Group: task.Group, RequestId: "async-image:" + task.TaskId, Content: fmt.Sprintf("异步图片生成，数量 %d", count), Other: other.JSONString()}
+	log := model.Log{UserId: task.UserId, Username: user.Username, TokenId: task.TokenId, TokenName: c.GetString("token_name"), ChannelId: task.ChannelId, Type: model.LogTypeConsume, ModelName: info.GetBillingModelName(), CreatedAt: time.Now().Unix(), Quota: summary.Quota, PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, UseTime: int(time.Since(info.StartTime).Seconds()), Group: task.Group, RequestId: "async-image:" + task.TaskId, Content: content, Other: other.JSONString()}
 	logBytes, err := common.Marshal(log)
 	if err != nil {
 		return model.AsyncImageBill{}, err
@@ -172,6 +197,9 @@ func ImageBillingSpecifications(request AsyncImageRequest, images []ImageBytes) 
 			tier = "1K"
 		}
 		specifications[i] = map[string]any{"model": request.Model, "n": request.Count, "resolution": tier, "billing_resolution": tier}
+		if request.Kind == AsyncImageKindUpscale {
+			specifications[i]["scale"] = float64(request.UpscaleScaleTenths) / 10
+		}
 		if image.Width > 0 && image.Height > 0 {
 			specifications[i]["size"] = fmt.Sprintf("%dx%d", image.Width, image.Height)
 			specifications[i]["actual_width"] = image.Width

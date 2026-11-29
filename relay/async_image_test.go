@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -849,6 +850,65 @@ func TestTabtabAsyncImageLifecycle(t *testing.T) {
 			assert.EqualValues(t, 1, holds, "recovery must reuse the existing billing reservation")
 		})
 	}
+}
+
+func TestImageUpscaleSettlementKeepsFrozenRequestPrice(t *testing.T) {
+	const name = "upscale-lanczos"
+	const expression = `param("scale") <= 1 ? tier("1x", fixed(0.01)) :
+param("scale") <= 2 ? tier("2x", fixed(0.02)) :
+param("scale") <= 3 ? tier("3x", fixed(0.03)) :
+tier("4x", fixed(0.04))`
+	previousDB, previousCount, previousQuotaUnit := model.DB, constant.CountToken, common.QuotaPerUnit
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	previousModes, previousExpressions := settings.BillingMode, settings.BillingExpr
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "upscale-price.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	model.DB, constant.CountToken, common.QuotaPerUnit = db, false, 500000
+	settings.BillingMode = map[string]string{name: billing_setting.BillingModeTieredExpr}
+	settings.BillingExpr = map[string]string{name: expression}
+	t.Cleanup(func() {
+		settings.BillingMode, settings.BillingExpr = previousModes, previousExpressions
+		model.DB, constant.CountToken, common.QuotaPerUnit = previousDB, previousCount, previousQuotaUnit
+		connection, err := db.DB()
+		require.NoError(t, err)
+		require.NoError(t, connection.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	user := model.User{Username: "upscale-price-user", Group: "default", Status: common.UserStatusEnabled, Quota: 1000000}
+	require.NoError(t, db.Create(&user).Error)
+	request := service.AsyncImageRequest{
+		Kind: service.AsyncImageKindUpscale, Platform: "openai", Dialect: "async",
+		Model: name, Count: 1, UpscaleScaleTenths: 21,
+	}
+	snapshot, err := FreezeAsyncImageBilling(t.Context(), model.Token{UserId: user.Id}, request, user.Group, nil)
+	require.NoError(t, err)
+	require.NotNil(t, snapshot.Tiered)
+	assert.Equal(t, "3x", snapshot.Tiered.EstimatedTier)
+	assert.Equal(t, 15000, snapshot.Price.QuotaToPreConsume)
+	settings.BillingExpr[name] = strings.Replace(expression, "fixed(0.03)", "fixed(0.09)", 1)
+
+	images := []service.ImageBytes{{Width: 21, Height: 42}}
+	body, err := common.Marshal(service.ImageBillingSpecifications(request, images)[0])
+	require.NoError(t, err)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/upscales_async", nil).WithContext(t.Context())
+	info := &relaycommon.RelayInfo{
+		OriginModelName: name, StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{},
+		PriceData: snapshot.Price, TieredBillingSnapshot: snapshot.Tiered,
+		BillingRequestInput: &billingexpr.RequestInput{Body: body},
+	}
+	task := model.AsyncImageTask{TaskId: "asyncimg_upscale-price", UserId: user.Id, Group: user.Group}
+	bill, err := service.FixAsyncImageBill(c, task, info, &dto.Usage{}, images, request, model.ImageFundingSelection{Source: "wallet"})
+	require.NoError(t, err)
+	assert.Equal(t, 15000, bill.Quota)
+	var log model.Log
+	require.NoError(t, common.UnmarshalJsonStr(bill.LogPayload, &log))
+	assert.Equal(t, name, log.ModelName)
+	assert.Equal(t, 15000, log.Quota)
+	var fields map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &fields))
+	assert.Equal(t, service.AsyncImageKindUpscale, fields["operation"])
+	assert.Equal(t, 2.1, fields["scale"])
 }
 
 func TestMixedImageBillingUsesPublicAlias(t *testing.T) {
@@ -3671,6 +3731,91 @@ func TestRecordAsyncImageUpstreamJobAfterDispatch(t *testing.T) {
 	var accepted int64
 	require.NoError(t, db.Model(&model.AsyncImageEvent{}).Where("task_id = ? AND event_type = ?", task.TaskId, "upstream_accepted").Count(&accepted).Error)
 	assert.EqualValues(t, 1, accepted)
+
+	t.Run("upscale_recovers_and_reuses_submission", func(t *testing.T) {
+		task := model.AsyncImageTask{TaskId: "asyncimg_upscale-recovery", RequestType: service.AsyncImageKindUpscale, Status: model.ImageTaskInvoking, Version: 1, LeaseToken: "upscale-lease", LeaseExpiresAt: now + 120, CreatedAt: now, StartedAt: now, NextAttemptAt: now}
+		require.NoError(t, db.Create(&task).Error)
+		key := strings.TrimPrefix(task.UpscaleSubmissionHandle(), "yali:")
+		const upstreamID = "upscale_fixture-task"
+		const result = "https://cdn.example.com/result.png?signature=ok"
+		var mutex sync.Mutex
+		var calls []string
+		var firstBody []byte
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mutex.Lock()
+			defer mutex.Unlock()
+			calls = append(calls, r.Method+" "+r.URL.Path)
+			assert.Equal(t, "Bearer fixture-upscale", r.Header.Get("Authorization"))
+			switch r.URL.Path {
+			case upscaleSubmitPath:
+				assert.Equal(t, key, r.Header.Get("Idempotency-Key"))
+				body, err := io.ReadAll(r.Body)
+				if !assert.NoError(t, err) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if firstBody == nil {
+					firstBody = body
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					assert.Equal(t, "upscale-span-48", r.FormValue("model"))
+					assert.Equal(t, "1.5", r.FormValue("scale"))
+					assert.Equal(t, "png", r.FormValue("output_format"))
+					file, header, err := r.FormFile("image")
+					if assert.NoError(t, err) {
+						input, err := io.ReadAll(file)
+						assert.NoError(t, err)
+						assert.Equal(t, "fixture original", string(input))
+						assert.Equal(t, "image/png", header.Header.Get("Content-Type"))
+						_ = file.Close()
+					}
+					w.Header().Set("Retry-After", "4")
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				assert.Equal(t, firstBody, body)
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = io.WriteString(w, `{"task_id":"`+upstreamID+`","model":"upscale-span-48","status":"queued"}`)
+			case "/v1/upscale/submissions/" + key:
+				w.WriteHeader(http.StatusNotFound)
+			case "/v1/images/tasks/" + upstreamID:
+				_, _ = io.WriteString(w, `{"task_id":"`+upstreamID+`","status":"completed","result":{"data":[{"url":"`+result+`"}]}}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, UpstreamModelName: "upscale-span-48", ApiKey: "fixture-upscale"}}
+		request := service.AsyncImageRequest{Kind: service.AsyncImageKindUpscale, Model: "upscale-span-48", UpscaleScaleTenths: 15, UpscaleOutputFormat: "png", UpscaleInputContentType: "image/png", UpscaleInput: []byte("fixture original"), UpscaleInputWidth: 8, UpscaleInputHeight: 6, UpscaleWidth: 12, UpscaleHeight: 9}
+		var pending *service.AsyncImagePending
+		_, err := executeUpscaleUpstream(t.Context(), &task, request, info, func() error {
+			return model.MarkAsyncImageDispatched(t.Context(), task, 20)
+		})
+		require.ErrorAs(t, err, &pending)
+		assert.Equal(t, 4*time.Second, pending.RetryAfter)
+		require.NoError(t, db.Model(&task).Update("lease_expires_at", now-1).Error)
+		recovered, err := model.ClaimAsyncImageTask(t.Context(), task.TaskId, "upscale-replacement-lease", 120)
+		require.NoError(t, err)
+		require.Equal(t, task.UpscaleSubmissionHandle(), recovered.UpstreamTaskId)
+		assert.Equal(t, recovered.DispatchedAt+1800, model.AsyncImageExecutionDeadline(recovered, 1200))
+		_, err = executeUpscaleUpstream(t.Context(), &recovered, request, info, nil)
+		require.ErrorAs(t, err, &pending)
+		require.Equal(t, upstreamID, recovered.UpstreamTaskId)
+		url, err := executeUpscaleUpstream(t.Context(), &recovered, request, info, nil)
+		require.NoError(t, err)
+		assert.Equal(t, result, url)
+		mutex.Lock()
+		assert.Equal(t, []string{"POST " + upscaleSubmitPath, "GET /v1/upscale/submissions/" + key, "POST " + upscaleSubmitPath, "GET /v1/images/tasks/" + upstreamID}, calls)
+		mutex.Unlock()
+		require.NoError(t, validateAsyncImageUpscaleOutput(request, []service.ImageBytes{{Width: 12, Height: 9, ContentType: "image/png"}}))
+		require.Error(t, validateAsyncImageUpscaleOutput(request, []service.ImageBytes{{Width: 12, Height: 10, ContentType: "image/png"}}))
+		channel := model.Channel{ModelMapping: common.GetPointer(`{"upscale-lanczos":"upscale-span-48"}`)}
+		request.Model, request.UpscaleInputWidth, request.UpscaleInputHeight = "upscale-lanczos", 4097, 1280
+		assert.False(t, service.ImageUpscaleChannelSupportsInput(channel, request))
+		request.UpscaleInputWidth, request.UpscaleInputHeight = 4096, 2048
+		assert.True(t, service.ImageUpscaleChannelSupportsInput(channel, request))
+		request.UpscaleInputHeight = 2051
+		assert.False(t, service.ImageUpscaleChannelSupportsInput(channel, request))
+	})
 
 	request := service.AsyncImageRequest{Platform: "openai", Model: "checkpoint-image", Count: 1}
 	completion := service.AsyncImageCompletion{EvaluatedAt: time.Date(2026, time.October, 13, 8, 15, 0, 0, time.UTC), Body: []byte(`{"data":[]}`), Usage: &dto.Usage{}}

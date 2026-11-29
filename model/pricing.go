@@ -312,7 +312,11 @@ func updatePricing() {
 	for _, ability := range enableAbilities {
 		endpoints := modelSupportEndpointsStr[ability.Model]
 		var channelTypes []constant.EndpointType
-		if ability.ChannelType == constant.ChannelTypeTaskPlugin {
+		if common.IsImageUpscaleModel(ability.Model) {
+			if channel, err := CacheGetChannel(ability.ChannelId); err == nil && channel.Type == constant.ChannelTypeOpenAI && channel.GetOtherSettings().ImageUpscaleEnabled {
+				channelTypes = []constant.EndpointType{constant.EndpointTypeImageUpscale}
+			}
+		} else if ability.ChannelType == constant.ChannelTypeTaskPlugin {
 			channelTypes = getPricingTaskPluginEndpointTypes(taskPluginChannels[ability.ChannelId], ability.Model, pluginGeneration)
 		} else {
 			channelTypes = getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
@@ -327,6 +331,9 @@ func updatePricing() {
 
 	// 再补充模型自定义端点：若配置有效则追加到已有推断，不再裁剪渠道真实能力
 	for modelName, meta := range metaMap {
+		if common.IsImageUpscaleModel(modelName) {
+			continue
+		}
 		if strings.TrimSpace(meta.Endpoints) == "" {
 			continue
 		}
@@ -334,6 +341,9 @@ func updatePricing() {
 		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
 			endpoints := modelSupportEndpointsStr[modelName]
 			for k, v := range raw {
+				if k == string(constant.EndpointTypeImageUpscale) {
+					continue
+				}
 				switch v.(type) {
 				case string, map[string]any:
 					endpoints = appendPricingEndpoint(endpoints, k)
@@ -375,6 +385,9 @@ func updatePricing() {
 		var raw map[string]any
 		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
 			for k, v := range raw {
+				if k == string(constant.EndpointTypeImageUpscale) {
+					continue
+				}
 				switch val := v.(type) {
 				case string:
 					supportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}

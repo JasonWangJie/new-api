@@ -29,9 +29,9 @@ func ImageChannelSupportsPlatform(channel model.Channel, modelName, platform str
 	}
 	if platform == "mixed" {
 		_, registered := constant.ChannelTypeNames[channel.Type]
-		return registered && channel.Type != constant.ChannelTypeUnknown && capability.Generate && (capability.Protocol == "openai_images" || capability.Protocol == "gemini_native")
+		return registered && channel.Type != constant.ChannelTypeUnknown && (capability.Generate || capability.Upscale) && (capability.Protocol == "openai_images" || capability.Protocol == "gemini_native")
 	}
-	return capability.Generate && (platform == "openai" && capability.Protocol == "openai_images" || capability.Provider == platform)
+	return (capability.Generate || capability.Upscale) && (platform == "openai" && capability.Protocol == "openai_images" || capability.Provider == platform)
 }
 
 type ImagePoolChannelOption struct {
@@ -788,6 +788,9 @@ func GetMediaPoolSelectionOptions(ctx context.Context, group, platform, mediaTyp
 }
 
 func ImagePoolBindingKey(policy model.ImageGroupPolicy, modelName, resolution string) string {
+	if resolution == "" && common.IsImageUpscaleModel(modelName) {
+		policy.PoolMode = "model"
+	}
 	if policy.PoolMode == "resolution" {
 		modelName = ""
 	} else if policy.PoolMode == "model" {
@@ -1032,7 +1035,7 @@ func imageCandidateChannels(policy model.ImageGroupPolicy, modelName, resolution
 			}
 		}
 		capability := ImageChannelCapability(channel, modelName)
-		if !capability.Generate || !ImageChannelSupportsPlatform(channel, modelName, policy.Platform) {
+		if (!capability.Generate && !capability.Upscale) || !ImageChannelSupportsPlatform(channel, modelName, policy.Platform) {
 			continue
 		}
 		if len(bindings) > 0 {
@@ -1187,6 +1190,9 @@ func eligibleImageChannels(ctx context.Context, policy model.ImageGroupPolicy, r
 	}
 	channels = slices.DeleteFunc(channels, func(channel model.Channel) bool {
 		if request.RetestChannelID > 0 && channel.Id != request.RetestChannelID {
+			return true
+		}
+		if !ImageUpscaleChannelSupportsInput(channel, request) {
 			return true
 		}
 		capability := ImageChannelCapability(channel, request.Model)
@@ -1750,13 +1756,16 @@ func ValidateAsyncImageEligibility(ctx context.Context, token model.Token, reque
 		if request.ReferenceImageCount() > channel.GetImageMaxReferenceImages() {
 			return invalid("number of reference images exceeds the selected channel limit")
 		}
-		if request.Dialect == "async" && ValidateMixedImageChannelRequestFunc != nil {
+		if request.Dialect == "async" && request.Kind != AsyncImageKindUpscale && ValidateMixedImageChannelRequestFunc != nil {
 			if err := ValidateMixedImageChannelRequestFunc(channel, request); err != nil {
 				return invalid(err.Error())
 			}
 		}
 	}
 	channels = slices.DeleteFunc(channels, func(ch model.Channel) bool {
+		if !ImageUpscaleChannelSupportsInput(ch, request) {
+			return true
+		}
 		capability := ImageChannelCapability(ch, request.Model)
 		if request.Provider != "" && capability.Provider != request.Provider {
 			return true

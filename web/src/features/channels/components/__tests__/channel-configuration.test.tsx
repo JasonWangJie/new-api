@@ -38,6 +38,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import type { TaskPluginOption } from '../../api'
 import {
   CHANNEL_TYPE_NEW_API,
+  CHANNEL_TYPE_OPENAI,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_TABTAB,
@@ -1973,6 +1974,38 @@ test('rejects duplicate resolution source models after trimming', () => {
       'Duplicate source model mappings are not allowed'
     )
   }
+})
+
+test('edits the image upscale flag in OpenAI channel routing settings', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: CHANNEL_TYPE_OPENAI,
+    settings: '{"image_upscale_enabled":true}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  const toggle = screen.getByRole('switch', { name: 'Enable image upscale' })
+  expect(toggle).toBeChecked()
+  await user.click(toggle)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as {
+    settings: string
+    setting: string
+  }
+  expect(JSON.parse(payload.settings)).not.toHaveProperty(
+    'image_upscale_enabled'
+  )
+  expect(JSON.parse(payload.setting)).not.toHaveProperty(
+    'image_upscale_enabled'
+  )
 })
 
 test('edits and saves the image channel reference capacity from routing settings', async () => {

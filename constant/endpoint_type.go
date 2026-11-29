@@ -18,3 +18,5 @@ const (
 	EndpointTypeEmbeddings            = types.EndpointTypeEmbeddings
 	EndpointTypeOpenAIVideo           = types.EndpointTypeOpenAIVideo
 )
+
+const EndpointTypeImageUpscale EndpointType = "image-upscale"

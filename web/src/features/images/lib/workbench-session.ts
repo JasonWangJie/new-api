@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { nanoid } from 'nanoid'
 
-type WorkbenchMedia = 'image' | 'video'
+type WorkbenchMedia = 'image' | 'video' | 'image-upscale'
 const pendingSubmissions = new Map<
   string,
   { fingerprint: string; key: string }

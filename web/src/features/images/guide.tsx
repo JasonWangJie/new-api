@@ -79,6 +79,19 @@ export function AsyncImageGuide() {
               <p className='text-muted-foreground mt-3 font-mono text-xs break-all'>
                 {base}
               </p>
+              <div className='mt-3 space-y-2'>
+                <a
+                  href='/image-upscale-api-docs'
+                  className='text-primary text-sm font-medium underline underline-offset-4'
+                >
+                  {t('Image upscale API docs')}
+                </a>
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. If an image URL fails, upload the original image.'
+                  )}
+                </p>
+              </div>
               <p className='text-muted-foreground mt-3 text-sm'>
                 {t(
                   "R2 image results use unsigned URLs on the public storage domain. Local storage returns this site's file URLs. Public links remain readable until the stored object is deleted and any cached copies expire."

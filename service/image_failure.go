@@ -77,7 +77,10 @@ type AsyncImageFailure struct {
 	ReferenceTransportFallback   bool
 }
 
-type AsyncImagePending struct{ TaskId string }
+type AsyncImagePending struct {
+	TaskId     string
+	RetryAfter time.Duration
+}
 
 func (pending *AsyncImagePending) Error() string { return "upstream image job is pending" }
 

@@ -24,7 +24,7 @@ func canEvaluateImageRetryPolicy(fact mediaretry.Fact) bool {
 	return !isHuahuoImageJobFailure(fact) || !fact.Unknown && fact.ImageEvidence != nil && fact.ImageEvidence.UpstreamTerminal
 }
 
-func evaluateImageRetryPolicy(policy mediaretry.Policy, fact mediaretry.Fact, state mediaretry.State) (mediaretry.Decision, error) {
+func evaluateImageRetryPolicy(policy mediaretry.Policy, task model.AsyncImageTask, fact mediaretry.Fact, state mediaretry.State) (mediaretry.Decision, error) {
 	if !canEvaluateImageRetryPolicy(fact) {
 		return mediaretry.Decision{}, nil
 	}
@@ -32,6 +32,21 @@ func evaluateImageRetryPolicy(policy mediaretry.Policy, fact mediaretry.Fact, st
 	if isHuahuoImageJobFailure(fact) && (decision.RequestedAction == mediaretry.SameChannel || decision.RequestedAction == mediaretry.LocalSameChannel || decision.RequestedAction == mediaretry.PollSameJob) {
 		// A confirmed failure permits a new generation on another channel only.
 		decision.Action, decision.BlockedReason = mediaretry.Stop, "other_channel_required"
+	}
+	if task.RequestType == AsyncImageKindUpscale && !fact.Terminal && !fact.HasOutput &&
+		(task.DispatchedAt > 0 || task.UpstreamTaskId != "") && mediaretry.IsResubmission(decision.RequestedAction) {
+		// Keep the provider idempotency handle and the credential that sent it.
+		// The upscale executor decides whether that original operation can resume.
+		switch {
+		case fact.Deadline > 0 && (state.Now >= fact.Deadline || int64(decision.DelaySeconds) >= fact.Deadline-state.Now):
+			decision.Action, decision.BlockedReason = mediaretry.ManualReview, "execution_deadline_reached"
+		case task.UpstreamTaskId == "":
+			decision.Action, decision.BlockedReason = mediaretry.ManualReview, "upstream_task_unavailable"
+		case task.ChannelId <= 0 || len(task.SelectedChannelCipher) == 0:
+			decision.Action, decision.BlockedReason = mediaretry.ManualReview, "frozen_channel_unavailable"
+		default:
+			decision.Action, decision.BlockedReason = mediaretry.PollSameJob, "upstream_result_unknown"
+		}
 	}
 	return decision, err
 }
@@ -71,6 +86,9 @@ func validateAsyncImageDispatch(ctx context.Context, task model.AsyncImageTask, 
 		return errors.New("selected image channel is no longer available")
 	}
 	channel := channels[index]
+	if !ImageUpscaleChannelSupportsInput(channel, request) {
+		return errors.New("selected image channel no longer supports the original dimensions")
+	}
 	capability, prior := ImageChannelCapability(channel, request.Model), ImageChannelCapability(selected, request.Model)
 	if channel.Type != selected.Type || channel.GetBaseURL() != selected.GetBaseURL() || capability.Provider != prior.Provider || capability.Protocol != prior.Protocol || request.Provider != "" && capability.Provider != request.Provider {
 		return errors.New("selected image channel changed before dispatch")
@@ -378,7 +396,7 @@ func refreshImageRetryDecision(ctx context.Context, task *model.AsyncImageTask, 
 	if err != nil {
 		return checkpoint, false, fmt.Errorf("%w: %v", errImageRetryPolicyUnavailable, err)
 	}
-	decision, err := evaluateImageRetryPolicy(policy, checkpoint.Fact, checkpoint.State)
+	decision, err := evaluateImageRetryPolicy(policy, *task, checkpoint.Fact, checkpoint.State)
 	if err != nil {
 		return checkpoint, false, fmt.Errorf("%w: %v", errImageRetryPolicyUnavailable, err)
 	}

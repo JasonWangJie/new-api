@@ -137,7 +137,7 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 		seenModels := make(map[string]bool)
 		for _, entry := range scoped {
 			capability, policy := entry.capability, entry.policy
-			if seenModels[capability.Id] || token.ModelLimitsEnabled && !token.GetModelLimitsMap()[capability.Id] {
+			if service.IsImageUpscaleModel(capability.Id) || seenModels[capability.Id] || token.ModelLimitsEnabled && !token.GetModelLimitsMap()[capability.Id] {
 				continue
 			}
 			mode := "realtime"
@@ -505,6 +505,26 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 			})
 		}
 	}
+	upscaleModels := make([]string, 0, 3)
+	if valid {
+		for _, name := range service.ImageUpscaleModels() {
+			if !service.ImageUpscalePricingConfigured(name) {
+				continue
+			}
+			probe := service.AsyncImageRequest{Platform: "openai", Dialect: "async", Model: name, Kind: service.AsyncImageKindUpscale, Count: 1, UpscaleScaleTenths: 10}
+			if err := service.PrepareMixedImageAdmission(ctx, token, &probe); err != nil {
+				continue
+			}
+			policy, _, err := service.ValidateAsyncImageEligibility(ctx, token, probe, cfg)
+			if err != nil {
+				continue
+			}
+			if _, _, err := service.PickImageChannel(ctx, policy, probe, service.ImageAccountRouting{}); err == nil {
+				upscaleModels = append(upscaleModels, name)
+			}
+		}
+	}
+	versionFacts = append(versionFacts, upscaleModels)
 	versionFacts = append(versionFacts, videoReadiness, videoModels, mixedPolicy, mixedVideoPrices)
 	var pools []model.ImageChannelPool
 	if err := model.DB.WithContext(ctx).Find(&pools).Error; err != nil {
@@ -525,7 +545,7 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 		}
 		return strings.Compare(a["id"].(string), b["id"].(string))
 	})
-	imageManagementData(c, gin.H{"api_key_id": token.Id, "platforms": platforms, "models": models, "video_models": videoModels, "image_providers": service.RegisteredImageProviders(), "capability_version": service.ImageIdentityHash(string(encoded)), "gateway_base_url": AsyncImageGatewayBase(), "local_library_defaults": gin.H{"retention_days": 30, "max_items": 100, "max_bytes": 200 << 20}, "poll_interval_seconds": 3})
+	imageManagementData(c, gin.H{"api_key_id": token.Id, "platforms": platforms, "models": models, "video_models": videoModels, "upscale_models": upscaleModels, "image_providers": service.RegisteredImageProviders(), "capability_version": service.ImageIdentityHash(string(encoded)), "gateway_base_url": AsyncImageGatewayBase(), "local_library_defaults": gin.H{"retention_days": 30, "max_items": 100, "max_bytes": 200 << 20}, "poll_interval_seconds": 3})
 }
 
 func videoProfileMaxDuration(profile pluginruntime.VideoProfile) int {

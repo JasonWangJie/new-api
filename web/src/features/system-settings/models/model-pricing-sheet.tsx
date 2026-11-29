@@ -140,6 +140,28 @@ export type ModelPricingEditorPanelHandle = {
 }
 
 const DEFAULT_TOKEN_BILLING_EXPR = 'tier("base", p * 0 + c * 0)'
+const UPSCALE_MODELS = new Set([
+  'upscale-lanczos',
+  'upscale-span-48',
+  'upscale-realesrgan',
+])
+const UPSCALE_BRACKETS = [1, 2, 3, 4]
+
+function readUpscalePrices(expression: string) {
+  return UPSCALE_BRACKETS.map((bracket) => {
+    const pattern = new RegExp(
+      `tier\\(\\s*"${bracket}x"\\s*,\\s*fixed\\(\\s*([^)]*)\\)`
+    )
+    return pattern.exec(expression)?.[1]?.trim() ?? ''
+  })
+}
+
+function buildUpscaleExpression(prices: string[]) {
+  return UPSCALE_BRACKETS.map((bracket, index) => {
+    const tier = `tier("${bracket}x", fixed(${prices[index]}))`
+    return bracket === 4 ? tier : `param("scale") <= ${bracket} ? ${tier} :`
+  }).join('\n')
+}
 
 export const ModelPricingSheet = forwardRef<
   ModelPricingEditorPanelHandle,
@@ -216,7 +238,8 @@ export const ModelPricingEditorPanel = forwardRef<
     preference === 'site' && isValidPricingCurrency(siteCurrency)
       ? siteCurrency
       : USD_PRICING_CURRENCY
-  const [pricingMode, setPricingMode] = useState<PricingMode>('tiered_expr')
+  const [selectedPricingMode, setPricingMode] =
+    useState<PricingMode>('tiered_expr')
   const [promptPrice, setPromptPrice] = useState('')
   const [lanePrices, setLanePrices] = useState<Record<LaneKey, string>>({
     ...EMPTY_LANE_PRICES,
@@ -225,6 +248,7 @@ export const ModelPricingEditorPanel = forwardRef<
     ...EMPTY_LANE_ENABLED,
   })
   const [billingExpr, setBillingExpr] = useState(DEFAULT_TOKEN_BILLING_EXPR)
+  const [upscalePriceError, setUpscalePriceError] = useState(false)
   const [conversionReason, setConversionReason] = useState('')
   const [wasConverted, setWasConverted] = useState(false)
   const conversionGeneration = useRef(0)
@@ -277,8 +301,15 @@ export const ModelPricingEditorPanel = forwardRef<
     },
   })
   const watchedValues = form.watch()
+  const upscalePricing = UPSCALE_MODELS.has(watchedValues.name.trim())
+  const pricingMode = upscalePricing ? 'tiered_expr' : selectedPricingMode
+  const upscalePrices = upscalePricing ? readUpscalePrices(billingExpr) : []
   let previewRequest = ''
-  if (pricingMode === 'per-token' && watchedValues.name.trim()) {
+  if (
+    !upscalePricing &&
+    pricingMode === 'per-token' &&
+    watchedValues.name.trim()
+  ) {
     try {
       previewRequest = JSON.stringify({
         model_name: watchedValues.name.trim(),
@@ -350,6 +381,7 @@ export const ModelPricingEditorPanel = forwardRef<
   useEffect(() => {
     conversionGeneration.current += 1
     setConversionReason('')
+    setUpscalePriceError(false)
     setPluginExpressions(editData?.pluginBillingExpr ?? {})
     setWasConverted(false)
     setConversionPreview(null)
@@ -630,6 +662,14 @@ export const ModelPricingEditorPanel = forwardRef<
   }, [editData, laneEnabled, lanePrices, pricingMode, promptPrice, t])
 
   const validatePricingValues = useCallback(() => {
+    if (upscalePricing) {
+      const missingPrice = readUpscalePrices(billingExpr).some(
+        (price) =>
+          price === '' || !Number.isFinite(Number(price)) || Number(price) < 0
+      )
+      setUpscalePriceError(missingPrice)
+      return !missingPrice
+    }
     if (
       pricingMode === 'per-token' &&
       ((toNumberOrNull(promptPrice) === 0 &&
@@ -673,10 +713,26 @@ export const ModelPricingEditorPanel = forwardRef<
     }
 
     return true
-  }, [form, laneEnabled, lanePrices, pricingMode, promptPrice, t])
+  }, [
+    billingExpr,
+    form,
+    laneEnabled,
+    lanePrices,
+    pricingMode,
+    promptPrice,
+    t,
+    upscalePricing,
+  ])
 
   const buildSubmitData = useCallback(
     (values: ModelPricingFormValues) => {
+      if (UPSCALE_MODELS.has(values.name.trim())) {
+        return {
+          name: values.name.trim(),
+          billingMode: 'tiered_expr',
+          billingExpr: buildUpscaleExpression(readUpscalePrices(billingExpr)),
+        } satisfies ModelRatioData
+      }
       const data: ModelRatioData = {
         name: values.name.trim(),
         ...(editData?.pluginBillingExpr ||
@@ -703,6 +759,7 @@ export const ModelPricingEditorPanel = forwardRef<
       return data
     },
     [
+      billingExpr,
       pricingMode,
       requestRuleExpr,
       resolvedBillingExpr,
@@ -804,6 +861,44 @@ export const ModelPricingEditorPanel = forwardRef<
       },
     }),
     [form, validatePricingValues, buildSubmitData]
+  )
+
+  const upscalePricingEditor = (
+    <FieldGroup>
+      <p className='text-sm font-medium'>
+        {t('Set a price per image for each upscale bracket.')}
+      </p>
+      <FieldDescription>
+        {t('Fractional scales are billed at the next whole-number bracket.')}
+      </FieldDescription>
+      <div className='grid grid-cols-2 gap-3'>
+        {UPSCALE_BRACKETS.map((bracket, index) => {
+          const id = `${promptPriceId}-upscale-${bracket}`
+          return (
+            <Field key={bracket}>
+              <FieldLabel htmlFor={id}>{bracket}×</FieldLabel>
+              <PricingAmountInput
+                id={id}
+                currency={currency}
+                value={upscalePrices[index]}
+                aria-invalid={upscalePriceError && !upscalePrices[index]}
+                onChange={(value) => {
+                  const prices = [...upscalePrices]
+                  prices[index] = value
+                  setBillingExpr(buildUpscaleExpression(prices))
+                  setUpscalePriceError(false)
+                }}
+              />
+            </Field>
+          )
+        })}
+      </div>
+      {upscalePriceError && (
+        <p className='text-destructive text-sm' role='alert'>
+          {t('Enter a price for all four upscale brackets.')}
+        </p>
+      )}
+    </FieldGroup>
   )
 
   const expressionEditor = taskUsageSchema ? (
@@ -929,7 +1024,13 @@ export const ModelPricingEditorPanel = forwardRef<
                     onValueChange={handleModeChange}
                     className='gap-4'
                   >
-                    <TabsList className='grid w-full grid-cols-3'>
+                    <TabsList
+                      hidden={upscalePricing}
+                      aria-hidden={upscalePricing}
+                      className={
+                        upscalePricing ? 'hidden' : 'grid w-full grid-cols-3'
+                      }
+                    >
                       <TabsTrigger value='tiered_expr'>
                         {t('Expression')}
                       </TabsTrigger>
@@ -1137,7 +1238,9 @@ export const ModelPricingEditorPanel = forwardRef<
 
                     <TabsContent value='tiered_expr' className='pt-0'>
                       <FieldGroup className='gap-5'>
-                        {expressionEditor}
+                        {upscalePricing
+                          ? upscalePricingEditor
+                          : expressionEditor}
                       </FieldGroup>
                     </TabsContent>
                   </Tabs>

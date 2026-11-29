@@ -57,6 +57,9 @@ func ExecuteImageRequest(c *gin.Context, info *relaycommon.RelayInfo, reserve bo
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	if common.IsImageUpscaleModel(info.OriginModelName) || common.IsImageUpscaleModel(info.UpstreamModelName) {
+		return nil, types.NewErrorWithStatusCode(fmt.Errorf("upscale models require the dedicated upscale endpoint"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 
 	adaptor := GetAdaptor(info.ApiType)
 	if adaptor == nil {

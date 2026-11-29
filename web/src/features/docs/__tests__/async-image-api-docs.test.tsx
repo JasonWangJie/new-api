@@ -40,6 +40,7 @@ import { RichContent } from '@/components/rich-content'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { Route as AsyncImageApiDocsRoute } from '@/routes/async-image-api-docs'
+import { Route as ImageUpscaleApiDocsRoute } from '@/routes/image-upscale-api-docs'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -85,8 +86,13 @@ async function renderDocs(
     path: '/async-image-api-docs',
     component: AsyncImageApiDocsRoute.options.component,
   })
+  const upscaleDocs = createRoute({
+    getParentRoute: () => root,
+    path: '/image-upscale-api-docs',
+    component: ImageUpscaleApiDocsRoute.options.component,
+  })
   const router = createRouter({
-    routeTree: root.addChildren([home, docs]),
+    routeTree: root.addChildren([home, docs, upscaleDocs]),
     history: createMemoryHistory({
       initialEntries: [options.initialPath ?? '/async-image-api-docs'],
     }),
@@ -141,6 +147,21 @@ describe('public async image API documentation', () => {
     )
     expect(router.state.location.pathname).toBe('/async-image-api-docs')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('opens the dedicated public upscale documentation from the existing image guide', async () => {
+    const user = userEvent.setup()
+    const router = await renderDocs()
+    await user.click(
+      screen.getByRole('link', { name: 'Image upscale API docs' })
+    )
+
+    const article = await screen.findByRole('article', {
+      name: 'Image upscale API docs',
+    })
+    expect(router.state.location.pathname).toBe('/image-upscale-api-docs')
+    expect(article).toHaveTextContent('/v1/images/upscales_async')
+    expect(article).not.toHaveTextContent('/v1/images/generations_async')
   })
 
   it('opens the document from the public desktop menu without a sign-in prompt', async () => {

@@ -251,6 +251,7 @@ export const IMAGE_LABELS: Record<string, string> = {
   gemini: 'Gemini',
   text_to_image: 'Text to image',
   image_to_image: 'Image to image',
+  upscale: 'Image upscale',
   text_to_video: 'Text to video',
   image_to_video: 'Image to video',
   reference_to_video: 'References to video',

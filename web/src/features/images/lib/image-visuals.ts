@@ -82,7 +82,7 @@ export function imagePlatformVisual(platform: string): {
 }
 
 export function imageRequestTypeClass(requestType: string): string {
-  if (requestType === 'image_to_image') {
+  if (requestType === 'image_to_image' || requestType === 'upscale') {
     return 'border-violet-500/25 bg-violet-500/10 text-violet-800 dark:text-violet-300'
   }
   return 'border-cyan-500/25 bg-cyan-500/10 text-cyan-800 dark:text-cyan-300'

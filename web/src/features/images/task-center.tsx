@@ -819,6 +819,7 @@ function TaskCenterSession({
         options={choices([
           'text_to_image',
           'image_to_image',
+          'upscale',
           'text_to_video',
           'image_to_video',
           'video',

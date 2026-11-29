@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout/components/public-layout'
@@ -28,6 +29,14 @@ export function AsyncImageApiDocs() {
 
   return (
     <PublicLayout>
+      <div className='mx-auto max-w-5xl pt-6 sm:pt-10'>
+        <Link
+          to='/image-upscale-api-docs'
+          className='text-primary text-sm underline underline-offset-4'
+        >
+          {t('Image upscale API docs')}
+        </Link>
+      </div>
       <article
         aria-label={t('Async image API docs')}
         lang='zh-CN'

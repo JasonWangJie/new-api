@@ -274,6 +274,9 @@ func MarkAsyncImageDispatched(ctx context.Context, task AsyncImageTask, channelI
 		if task.Provider == constant.HuahuoImagePluginKey {
 			updates["upstream_task_id"] = task.HuahuoImageRequestKey()
 			query = query.Where("dispatched_at = ? AND upstream_task_id = ?", 0, "")
+		} else if task.RequestType == "upscale" {
+			updates["upstream_task_id"] = task.UpscaleSubmissionHandle()
+			query = query.Where("dispatched_at = ? AND upstream_task_id = ?", 0, "")
 		}
 		var checkpoint ImageRetryPolicyState
 		recordExecution := false
@@ -320,6 +323,13 @@ func MarkAsyncImageDispatched(ctx context.Context, task AsyncImageTask, channelI
 func (task AsyncImageTask) HuahuoImageRequestKey() string {
 	sum := sha256.Sum256([]byte("huahuo-image-request\x00" + task.TaskId + "\x00" + strconv.Itoa(task.RetryCount)))
 	return hex.EncodeToString(sum[:])
+}
+
+// UpscaleSubmissionHandle is persisted with dispatch before the POST. An
+// upstream receipt replaces it as soon as the actual task ID is known.
+func (task AsyncImageTask) UpscaleSubmissionHandle() string {
+	sum := sha256.Sum256([]byte("yali-image-upscale\x00" + task.TaskId))
+	return "yali:" + hex.EncodeToString(sum[:])
 }
 
 // StartImageRetryPolicyAction records a poll/download/billing attempt at its
@@ -594,6 +604,11 @@ func AsyncImageExecutionDeadline(task AsyncImageTask, timeout int) int64 {
 		return 0
 	}
 	base := task.StartedAt + int64(timeout)
+	if task.RequestType == "upscale" && task.DispatchedAt > 0 {
+		// YALI can queue for 15 minutes and process for 10 more. Allow room
+		// for status polling after that window while keeping the original job.
+		return max(base, task.DispatchedAt+int64(30*time.Minute/time.Second))
+	}
 	deadline := int64(0)
 	var attempts []struct {
 		Dispatched         bool   `json:"dispatched"`

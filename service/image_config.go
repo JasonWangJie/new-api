@@ -351,7 +351,7 @@ func ResolveAsyncImagePolicy(ctx context.Context, token model.Token, request Asy
 					continue
 				}
 				capability := ImageChannelCapability(channel, request.Model)
-				if capability.Provider != provider || !ImageCapabilitySupportsRequest(capability, request) {
+				if capability.Provider != provider || !ImageCapabilitySupportsRequest(capability, request) || !ImageUpscaleChannelSupportsInput(channel, request) {
 					continue
 				}
 				if (capability.Provider == constant.HuahuoImagePluginKey || channel.Type == constant.ChannelTypeNewAPI && channel.GetSetting().TianyueMediaCompatibility) && !MixedImageChannelRequestSupported(channel, request) {

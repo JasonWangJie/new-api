@@ -173,6 +173,119 @@ test('restores the prompt saved in session storage', () => {
   )
 })
 
+test.each([
+  ['url', 1.4],
+  ['file', 3.7],
+] as const)(
+  'submits upscale with a %s at %s× and resumes it in the existing image results pane',
+  async (source, scale) => {
+    keyApiMocks.getApiKeys.mockResolvedValue({
+      data: { items: [{ id: 7, name: 'Primary', status: 1 }] },
+    })
+    keyApiMocks.fetchTokenKey.mockResolvedValue({
+      success: true,
+      data: { key: 'image-key' },
+    })
+    imageApiMocks.getImageCapabilities.mockResolvedValue({
+      models: [referenceImageModel],
+      upscale_models: ['upscale-lanczos'],
+    })
+    imageApiMocks.imageRelayRequest.mockResolvedValue({
+      task_id: 'asyncimg_upscale',
+    })
+    imageApiMocks.getImageTask.mockResolvedValue({
+      task: { status: 'succeeded', progress: 100 },
+      results: [{ image_index: 0, url: 'https://example.com/upscaled.png' }],
+      events: [],
+    })
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static createObjectURL() {
+          return 'blob:upscale-source'
+        }
+        static revokeObjectURL() {}
+      }
+    )
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <ImageWorkbench />
+      </QueryClientProvider>
+    )
+    await user.click(screen.getByRole('tab', { name: 'Image upscale' }))
+    await user.click(screen.getByRole('combobox', { name: 'API Key' }))
+    await user.click(await screen.findByRole('option', { name: 'Primary' }))
+    await user.click(screen.getByRole('combobox', { name: 'Model' }))
+    await user.click(
+      await screen.findByRole('option', { name: 'upscale-lanczos' })
+    )
+    expect(screen.queryByLabelText('Prompt')).not.toBeInTheDocument()
+    const submit = screen.getByRole('button', { name: 'Upscale image' })
+    expect(submit).toBeDisabled()
+
+    const url = 'https://example.com/source.png'
+    const image = new File(['source'], 'source.png', { type: 'image/png' })
+    if (source === 'url') {
+      await user.type(screen.getByLabelText('Image URL'), url)
+    } else {
+      await user.upload(screen.getByLabelText('Upload image'), image)
+    }
+    const scales = screen.getByRole('radiogroup', { name: 'Scale factor' })
+    const customScale = screen.getByRole('spinbutton', { name: 'Scale factor' })
+    expect(customScale).toHaveAccessibleDescription(
+      'Use a scale from 1 to 4 in steps of 0.1.'
+    )
+    expect(within(scales).getAllByRole('radio')).toHaveLength(4)
+    await user.click(within(scales).getByRole('radio', { name: '4×' }))
+    expect(customScale).toHaveValue(4)
+    expect(submit).toBeEnabled()
+    for (const invalidScale of ['0.9', '1.35', '4.1']) {
+      await user.clear(customScale)
+      await user.keyboard(invalidScale)
+      expect(customScale).toHaveAttribute('aria-invalid', 'true')
+      expect(submit).toBeDisabled()
+    }
+    await user.clear(customScale)
+    await user.keyboard(`${scale}0`)
+    expect(customScale).toHaveAttribute('aria-invalid', 'false')
+    expect(submit).toBeEnabled()
+    await user.click(submit)
+
+    await waitFor(() =>
+      expect(imageApiMocks.imageRelayRequest).toHaveBeenCalledTimes(1)
+    )
+    const [endpoint, key, body, idempotencyKey] =
+      imageApiMocks.imageRelayRequest.mock.calls[0]
+    expect(endpoint).toBe('/v1/images/upscales_async')
+    expect(key).toBe('image-key')
+    expect(idempotencyKey).toBeTruthy()
+    if (source === 'url') {
+      expect(JSON.parse(body)).toEqual({
+        model: 'upscale-lanczos',
+        image: url,
+        scale,
+      })
+    } else {
+      expect(body).toBeInstanceOf(FormData)
+      expect(body.get('model')).toBe('upscale-lanczos')
+      expect(body.get('scale')).toBe(String(scale))
+      expect(body.get('image')).toEqual(image)
+    }
+    await waitFor(() => {
+      expect(imageApiMocks.getImageTask).toHaveBeenCalledWith(
+        false,
+        'asyncimg_upscale',
+        expect.any(AbortSignal)
+      )
+      expect(sessionStorage.getItem('new-api:image-upscale-task:101')).toBe(
+        'asyncimg_upscale'
+      )
+    })
+    expect(sessionStorage.getItem('new-api:image-task:101')).toBeNull()
+  }
+)
+
 test.each(['image', 'video'] as const)(
   'opening the %s workbench leaves old tasks unloaded until requested',
   async (media) => {

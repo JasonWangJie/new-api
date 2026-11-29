@@ -31,6 +31,7 @@ export type ReferencePart = {
   id: string
   type: 'text' | 'image' | 'image_urls'
   value: string
+  file?: File
 }
 
 export function ImageReferenceInput(props: {
@@ -38,6 +39,7 @@ export function ImageReferenceInput(props: {
   onChange: Dispatch<SetStateAction<ReferencePart[]>>
   onUpload: (files: File[]) => Promise<void>
   disabled: boolean
+  single?: boolean
 }) {
   const { t } = useTranslation()
   const referenceCount = props.parts.reduce((total, part) => {
@@ -59,17 +61,45 @@ export function ImageReferenceInput(props: {
       disabled={props.disabled}
     >
       <legend className='sr-only'>
-        {t('Reference images and text parts')}
+        {props.single
+          ? t('Source image')
+          : t('Reference images and text parts')}
       </legend>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <h4 className='flex items-center gap-2 text-sm font-medium'>
           <Link2 className='text-muted-foreground size-4' aria-hidden='true' />
-          {t('Reference images and text parts')}
+          {props.single
+            ? t('Source image')
+            : t('Reference images and text parts')}
         </h4>
-        <Badge variant='secondary' className='text-xs tabular-nums'>
-          {t('References: {{total}}', { total: referenceCount })}
-        </Badge>
+        {!props.single && (
+          <Badge variant='secondary' className='text-xs tabular-nums'>
+            {t('References: {{total}}', { total: referenceCount })}
+          </Badge>
+        )}
       </div>
+      {props.single && (
+        <div className='space-y-2'>
+          <Label htmlFor='upscale-source-url'>{t('Image URL')}</Label>
+          <Input
+            id='upscale-source-url'
+            type='url'
+            pattern='https://.+'
+            value={
+              props.parts[0]?.type === 'image_urls' ? props.parts[0].value : ''
+            }
+            onChange={(event) =>
+              props.onChange([
+                {
+                  id: 'reference-urls',
+                  type: 'image_urls',
+                  value: event.target.value,
+                },
+              ])
+            }
+          />
+        </div>
+      )}
       {props.parts.map((part, index) => (
         <div
           key={part.id}
@@ -79,7 +109,7 @@ export function ImageReferenceInput(props: {
               : 'bg-muted/25 space-y-2 rounded-xl border p-3'
           }
         >
-          {part.type === 'image_urls' && (
+          {!props.single && part.type === 'image_urls' && (
             <ReferenceImageUrlsField
               value={part.value}
               onChange={(value) =>
@@ -95,11 +125,24 @@ export function ImageReferenceInput(props: {
             />
           )}
           {part.type === 'image' && (
-            <img
-              className='bg-background/60 h-28 w-full rounded-lg object-contain'
-              src={part.value}
-              alt={t('Reference image')}
-            />
+            <>
+              <img
+                className='bg-background/60 h-28 w-full rounded-lg object-contain'
+                src={part.value}
+                alt={props.single ? t('Source image') : t('Reference image')}
+              />
+              {props.single && (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon-sm'
+                  aria-label={t('Remove')}
+                  onClick={() => props.onChange([])}
+                >
+                  <Trash2 className='size-3.5' aria-hidden='true' />
+                </Button>
+              )}
+            </>
           )}
           {part.type === 'text' && (
             <Textarea
@@ -169,13 +212,13 @@ export function ImageReferenceInput(props: {
             className='text-muted-foreground size-3.5'
             aria-hidden='true'
           />
-          {t('Upload reference image')}
+          {props.single ? t('Upload image') : t('Upload reference image')}
         </Label>
         <Input
           id='image-reference-file'
           type='file'
           accept='image/png,image/jpeg,image/webp'
-          multiple
+          multiple={!props.single}
           className='h-auto min-h-9 min-w-0 py-1.5 text-xs file:mr-2 file:text-xs'
           aria-describedby='image-reference-file-hint'
           onChange={(event) => {
@@ -191,22 +234,24 @@ export function ImageReferenceInput(props: {
           {t('PNG, JPG or WebP · Up to 32 MB each')}
         </p>
       </div>
-      <Button
-        type='button'
-        variant='ghost'
-        size='sm'
-        disabled={props.disabled}
-        className='text-muted-foreground'
-        onClick={() =>
-          props.onChange((previous) => [
-            ...previous,
-            { id: crypto.randomUUID(), type: 'text', value: '' },
-          ])
-        }
-      >
-        <Plus className='size-3.5' aria-hidden='true' />
-        {t('Add text part')}
-      </Button>
+      {!props.single && (
+        <Button
+          type='button'
+          variant='ghost'
+          size='sm'
+          disabled={props.disabled}
+          className='text-muted-foreground'
+          onClick={() =>
+            props.onChange((previous) => [
+              ...previous,
+              { id: crypto.randomUUID(), type: 'text', value: '' },
+            ])
+          }
+        >
+          <Plus className='size-3.5' aria-hidden='true' />
+          {t('Add text part')}
+        </Button>
+      )}
     </fieldset>
   )
 }

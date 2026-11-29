@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as authRouteRouteImport } from './routes/(auth)/route'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as AsyncImageApiDocsRouteImport } from './routes/async-image-api-docs'
+import { Route as ImageUpscaleApiDocsRouteImport } from './routes/image-upscale-api-docs'
 import { Route as PrivacyPolicyRouteImport } from './routes/privacy-policy'
 import { Route as UserAgreementRouteImport } from './routes/user-agreement'
 import { Route as authForgotPasswordRouteImport } from './routes/(auth)/forgot-password'
@@ -102,6 +103,11 @@ const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
 const AsyncImageApiDocsRoute = AsyncImageApiDocsRouteImport.update({
   id: '/async-image-api-docs',
   path: '/async-image-api-docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ImageUpscaleApiDocsRoute = ImageUpscaleApiDocsRouteImport.update({
+  id: '/image-upscale-api-docs',
+  path: '/image-upscale-api-docs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PrivacyPolicyRoute = PrivacyPolicyRouteImport.update({
@@ -512,6 +518,7 @@ const AuthenticatedSystemSettingsSiteSectionRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/async-image-api-docs': typeof AsyncImageApiDocsRoute
+  '/image-upscale-api-docs': typeof ImageUpscaleApiDocsRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
   '/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
@@ -588,6 +595,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/async-image-api-docs': typeof AsyncImageApiDocsRoute
+  '/image-upscale-api-docs': typeof ImageUpscaleApiDocsRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
   '/forgot-password': typeof authForgotPasswordRoute
@@ -666,6 +674,7 @@ export interface FileRoutesById {
   '/(auth)': typeof authRouteRouteWithChildren
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/async-image-api-docs': typeof AsyncImageApiDocsRoute
+  '/image-upscale-api-docs': typeof ImageUpscaleApiDocsRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
   '/_authenticated/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
@@ -744,6 +753,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/async-image-api-docs'
+    | '/image-upscale-api-docs'
     | '/privacy-policy'
     | '/user-agreement'
     | '/system-settings'
@@ -820,6 +830,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/async-image-api-docs'
+    | '/image-upscale-api-docs'
     | '/privacy-policy'
     | '/user-agreement'
     | '/forgot-password'
@@ -897,6 +908,7 @@ export interface FileRouteTypes {
     | '/(auth)'
     | '/_authenticated'
     | '/async-image-api-docs'
+    | '/image-upscale-api-docs'
     | '/privacy-policy'
     | '/user-agreement'
     | '/_authenticated/system-settings'
@@ -976,6 +988,7 @@ export interface RootRouteChildren {
   authRouteRoute: typeof authRouteRouteWithChildren
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   AsyncImageApiDocsRoute: typeof AsyncImageApiDocsRoute
+  ImageUpscaleApiDocsRoute: typeof ImageUpscaleApiDocsRoute
   PrivacyPolicyRoute: typeof PrivacyPolicyRoute
   UserAgreementRoute: typeof UserAgreementRoute
   errors401Route: typeof errors401Route
@@ -1022,6 +1035,13 @@ declare module '@tanstack/react-router' {
       path: '/async-image-api-docs'
       fullPath: '/async-image-api-docs'
       preLoaderRoute: typeof AsyncImageApiDocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/image-upscale-api-docs': {
+      id: '/image-upscale-api-docs'
+      path: '/image-upscale-api-docs'
+      fullPath: '/image-upscale-api-docs'
+      preLoaderRoute: typeof ImageUpscaleApiDocsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/privacy-policy': {
@@ -1699,6 +1719,7 @@ const rootRouteChildren: RootRouteChildren = {
   authRouteRoute: authRouteRouteWithChildren,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   AsyncImageApiDocsRoute: AsyncImageApiDocsRoute,
+  ImageUpscaleApiDocsRoute: ImageUpscaleApiDocsRoute,
   PrivacyPolicyRoute: PrivacyPolicyRoute,
   UserAgreementRoute: UserAgreementRoute,
   errors401Route: errors401Route,

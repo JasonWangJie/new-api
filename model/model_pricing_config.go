@@ -425,6 +425,15 @@ func validateModelPricing(name string, values, previous PricingValues) error {
 	if string(currentJSON) == string(previousJSON) && mixedChanged {
 		return nil
 	}
+	if common.IsImageUpscaleModel(name) && len(standard) != 0 {
+		expression, _ := standard["billing_setting.billing_expr"].(string)
+		if standard["billing_setting.billing_mode"] != billing_setting.BillingModeTieredExpr {
+			return errors.New("image upscale pricing requires expression billing mode")
+		}
+		if err := billing_setting.ValidateImageUpscalePricing(expression); err != nil {
+			return fmt.Errorf("model %s: %w", name, err)
+		}
+	}
 	generation := jsplugin.DefaultRegistry.Generation()
 	previousVariants, _ := previous[billing_setting.PluginBillingExprOption].(map[string]any)
 	variants := map[string]any{}
@@ -466,6 +475,9 @@ func validateModelPricing(name string, values, previous PricingValues) error {
 			continue
 		}
 		if key == "billing_setting.billing_expr" {
+			if common.IsImageUpscaleModel(name) {
+				continue
+			}
 			expression, ok := value.(string)
 			if !ok || strings.TrimSpace(expression) == "" {
 				return errors.New("billing expression is required")

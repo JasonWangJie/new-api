@@ -1,6 +1,9 @@
 package common
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // ZImagePromptExtendMultiplier is the legacy Ali image request surcharge.
 const ZImagePromptExtendMultiplier = 2
@@ -49,6 +52,16 @@ func IsOpenAIResponseOnlyModel(modelName string) bool {
 		}
 	}
 	return false
+}
+
+var imageUpscaleModels = [...]string{"upscale-lanczos", "upscale-span-48", "upscale-realesrgan"}
+
+func ImageUpscaleModels() []string {
+	return slices.Clone(imageUpscaleModels[:])
+}
+
+func IsImageUpscaleModel(modelName string) bool {
+	return slices.Contains(imageUpscaleModels[:], modelName)
 }
 
 func IsImageGenerationModel(modelName string) bool {

@@ -65,6 +65,12 @@ func SubmitAsyncImage(c *gin.Context) {
 	// The body ceiling is derived from the independently bounded image count and
 	// per-image byte limit; there is no separate combined reference-image quota.
 	maxBody := int64(cfg.MaxReferences+1)*cfg.DownloadMaxBytes/3*4 + 1<<20
+	if c.Request.URL.Path == service.AsyncImageUpscalePath {
+		maxBody = int64(16 << 10)
+		if mediaType, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type")); mediaType == "multipart/form-data" {
+			maxBody = min(cfg.DownloadMaxBytes, cfg.SingleUploadBytes, 64<<20) + 64<<10
+		}
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxBody))
 	if err != nil {
 		AsyncImagePublicError(c, 413, "request_too_large", "Image request exceeds the byte limit")
@@ -85,13 +91,17 @@ func SubmitAsyncImage(c *gin.Context) {
 		AsyncImagePublicError(c, 503, "database_unavailable", "Token lookup is unavailable")
 		return
 	}
-	fingerprint := mediaRetestRequestHash(c, service.AsyncImageRequestHash(request.Platform, request.Dialect, request.SourcePath, raw))
+	fingerprint := service.AsyncImageRequestHash(request.Platform, request.Dialect, request.SourcePath, raw)
+	if request.Kind == service.AsyncImageKindUpscale {
+		fingerprint = service.AsyncImageUpscaleRequestHash(request)
+	}
+	fingerprint = mediaRetestRequestHash(c, fingerprint)
 	if key != "" {
 		var binding model.AsyncImageIdempotency
 		err := model.DB.WithContext(ctx).Where("token_id = ? AND key_hash = ?", token.Id, key).Take(&binding).Error
 		if err == nil {
 			if binding.RequestHash != fingerprint {
-				AsyncImagePublicError(c, 409, "async_image_idempotency_conflict", "Idempotency-Key was used for different request bytes")
+				AsyncImagePublicError(c, 409, "async_image_idempotency_conflict", "Idempotency-Key was used for a different request")
 				return
 			}
 			var task model.AsyncImageTask
@@ -130,6 +140,12 @@ func SubmitAsyncImage(c *gin.Context) {
 		inputIds, err = service.AsyncImageInputReferences(ctx, token.Id, request)
 		if err != nil {
 			AsyncImagePublicError(c, 400, "invalid_reference_image", err.Error())
+			return
+		}
+	}
+	if request.Kind == service.AsyncImageKindUpscale && !routing.dryRun {
+		if err := service.PrepareAsyncImageUpscale(ctx, &request, cfg); err != nil {
+			AsyncImagePublicError(c, http.StatusBadRequest, "invalid_image", err.Error())
 			return
 		}
 	}
@@ -243,7 +259,9 @@ func SubmitAsyncImage(c *gin.Context) {
 
 func respondAsyncImageAccepted(c *gin.Context, task model.AsyncImageTask, reused bool) {
 	queryURL := AsyncImageGatewayBase() + "/v1/images/tasks_async/" + url.PathEscape(task.TaskId)
-	if task.Dialect == "async" {
+	if task.RequestType == service.AsyncImageKindUpscale {
+		queryURL = AsyncImageGatewayBase() + service.AsyncImageUpscalePath + "/" + url.PathEscape(task.TaskId)
+	} else if task.Dialect == "async" {
 		queryURL = AsyncImageGatewayBase() + "/v1/media/tasks_async/" + url.PathEscape(task.TaskId)
 	}
 	c.Header("Cache-Control", "no-store")
@@ -262,6 +280,14 @@ func respondAsyncImageAccepted(c *gin.Context, task model.AsyncImageTask, reused
 }
 
 func QueryAsyncImage(c *gin.Context) {
+	queryAsyncImage(c, false)
+}
+
+func QueryAsyncImageUpscale(c *gin.Context) {
+	queryAsyncImage(c, true)
+}
+
+func queryAsyncImage(c *gin.Context, upscale bool) {
 	ctx := c.Request.Context()
 	query := model.DB.WithContext(ctx).Where("task_id = ? AND user_id = ?", c.Param("task_id"), c.GetInt("id"))
 	grantValue, canvas := c.Get(service.CanvasGrantContextKey)
@@ -276,6 +302,10 @@ func QueryAsyncImage(c *gin.Context) {
 	}
 	if err != nil {
 		AsyncImagePublicError(c, 503, "database_unavailable", "Image task lookup is unavailable")
+		return
+	}
+	if upscale != (task.RequestType == service.AsyncImageKindUpscale) {
+		AsyncImagePublicError(c, http.StatusNotFound, "task_not_found", "Image task was not found")
 		return
 	}
 	if canvas {
@@ -300,6 +330,13 @@ func QueryAsyncImage(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	response := gin.H{"task_id": task.TaskId}
+	if upscale {
+		scale, _ := strconv.ParseFloat(strings.TrimSuffix(task.RequestedSize, "×"), 64)
+		response["scale"] = scale
+		response["stage"] = mediaStage(task.DisplayStatus())
+		response["progress"] = task.Progress
+		response["billing_status"] = task.BillingStatus
+	}
 	response["result_expired"] = resultExpired
 	notice := service.ImageTaskFailureNotice(task)
 	response["failure_code"] = task.PublicErrorCode
@@ -387,7 +424,11 @@ func QueryAsyncImage(c *gin.Context) {
 				AsyncImagePublicError(c, 503, "storage_unavailable", "Image file is unavailable")
 				return
 			}
-			data = append(data, gin.H{"url": link})
+			item := gin.H{"url": link}
+			if upscale {
+				item["width"], item["height"] = object.Width, object.Height
+			}
+			data = append(data, item)
 		}
 		response["status"] = "succeeded"
 		response["data"] = data

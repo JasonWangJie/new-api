@@ -20,6 +20,7 @@ import type { FieldErrors, FieldPath } from 'react-hook-form'
 
 import {
   CHANNEL_TYPE_NEW_API,
+  CHANNEL_TYPE_OPENAI,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_TABTAB,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
@@ -57,6 +58,7 @@ const CONFIGURATION_BLOCKS = {
       'priority',
       'weight',
       'image_max_reference_images',
+      'image_upscale_enabled',
       'image_reference_transport_mode',
       'video_reference_transport_mode',
       'image_reference_timeout_retry_same_channel',
@@ -163,6 +165,7 @@ export function getChannelConfigurationState(
     routingStrategy: Boolean(
       (values.type === CHANNEL_TYPE_NEW_API &&
         values.tianyue_media_compatibility) ||
+      (values.type === CHANNEL_TYPE_OPENAI && values.image_upscale_enabled) ||
       values.image_reference_transport_mode ||
       values.video_reference_transport_mode === 'inline' ||
       values.image_reference_timeout_retry_same_channel ||
