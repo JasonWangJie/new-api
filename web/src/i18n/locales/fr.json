@@ -1274,6 +1274,7 @@
     "Choose an API key and model, then describe the video you want to create.": "Choisissez une clé API et un modèle, puis décrivez la vidéo à créer.",
     "Choose an enabled API key from your account to retest.": "Sélectionnez une clé API active de votre compte pour relancer le test.",
     "Choose an enabled provider and model first. Model names, duration, resolution and media inputs are provider-specific; changing only provider does not convert a request.": "Choisissez un fournisseur et un modèle activés. Les noms, durées, résolutions et médias dépendent du fournisseur ; changer seulement provider ne convertit pas la requête.",
+    "Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.": "Choisissez un modèle d’agrandissement activé et envoyez une image source via une URL HTTPS publique ou un fichier multipart. Interrogez l’URL query_url renvoyée avec la même clé API.",
     "Choose and order the groups this API key will try.": "Sélectionnez et ordonnez les groupes que cette clé API essaiera.",
     "Choose another file": "Choisir un autre fichier",
     "Choose between default expanded, compact icon-only, or full layout mode": "Choisissez entre le mode d'affichage étendu par défaut, compact (icône uniquement) ou complet",

@@ -1274,6 +1274,7 @@
     "Choose an API key and model, then describe the video you want to create.": "选择 API Key 和模型，再描述你想创作的视频。",
     "Choose an enabled API key from your account to retest.": "复测需要您账号下已启用的 API 密钥。",
     "Choose an enabled provider and model first. Model names, duration, resolution and media inputs are provider-specific; changing only provider does not convert a request.": "先选择已启用的提供商和型号。模型名、时长、分辨率和素材输入各有要求；只替换 provider 不会自动转换请求格式。",
+    "Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.": "选择已开通的超分模型，提交一张原图，可传公网 HTTPS 直链或用 multipart 上传。用同一 API Key 轮询返回的 query_url。",
     "Choose and order the groups this API key will try.": "选择并排列此 API 密钥将依次尝试的分组。",
     "Choose another file": "重新选择文件",
     "Choose between default expanded, compact icon-only, or full layout mode": "选择默认展开、紧凑图标模式或完整布局模式",

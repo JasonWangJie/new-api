@@ -1,10 +1,10 @@
 # new-api 异步图片与视频 API 接口文档
 
-更新：2026-11-20。本文面向 API 调用方，介绍统一异步图片与视频接口。项目署名：new-api / QuantumNous。
+更新：2026-11-29。本文面向 API 调用方，介绍统一异步图片与视频接口。项目署名：new-api / QuantumNous。
 
 本文按调用场景介绍统一异步图片与视频接口。调用方选择已开通、支持目标操作的模型，由服务自动选路。不同模型的素材类型、尺寸、时长和扩展能力仍有差异；统一路径不代表所有模型接受同一组参数。
 
-图片超分使用独立接口。工作台和 API 均支持 1.0–4.0 倍、步长 0.1。系统优先按公网 HTTPS 直链处理原图，远端确认无法处理原图时，会在符合条件的原任务内尝试改用文件。任务最终失败时，可用新幂等键上传原文件。详见[图片超分 API](/image-upscale-api-docs)。
+图片超分使用独立接口。提交、查询和计费示例见[第 4.5 节](#45-图片超分)。[图片超分 API 专页](/image-upscale-api-docs)
 
 ## 图片存储与清理
 
@@ -16,14 +16,16 @@
 | --- | --- | --- |
 | 文生图；带参考图生成 | `POST /v1/images/generations_async` | JSON 或 multipart |
 | 图生图／图片编辑 | `POST /v1/images/edits_async` | JSON 或 multipart，至少一张参考图 |
+| 图片超分 | `POST /v1/images/upscales_async` | JSON 公网 HTTPS 直链，或 multipart 单文件 |
+| 查询图片超分任务 | `GET /v1/images/upscales_async/{task_id}` | 无请求体 |
 | 文生视频、参考素材生视频、首尾帧生成 | `POST /v1/videos/generations_async` | JSON；所选模型支持时也可用 multipart |
 | 视频编辑 | `POST /v1/videos/edits_async` | JSON |
 | 视频延长 | `POST /v1/videos/extensions_async` | JSON |
-| 查询图片或视频任务 | `GET /v1/media/tasks_async/{task_id}` | 无请求体 |
+| 查询普通异步图片或视频任务 | `GET /v1/media/tasks_async/{task_id}` | 无请求体 |
 | 旧版视频对象读取 | `GET` / `HEAD /v1/media/objects/{object_id}` | 保留既有签名 URL 访问协议 |
 | 读取按文件名提供的已保存产物 | `GET` / `HEAD /v1/media/files/{filename}` | 使用服务返回的完整结果 URL |
 
-五个 `_async` 提交接口成功受理后均返回 **HTTP 202** 与 `task_id`、`query_url`。202 表示已受理任务，不表示已经生成成功。图片和视频共用任务查询入口，客户端无需直接查询上游任务。
+以上异步提交接口成功受理后均返回 **HTTP 202** 与 `task_id`、`query_url`。客户端使用提交时的同一个 Key 查询返回的 `query_url`，直到任务完成。图片超分的 `query_url` 使用专用路径。
 
 原同步图片接口和不带 `_async` 的视频接口保留原语义，不能与本篇任务回包混用。兼容入口见[第 9 节](#9-旧版兼容入口)。
 
@@ -74,8 +76,9 @@ curl -sS "$BASE_URL/v1/media/tasks_async/asyncimg_example" \
 
 | 请求类型 | 判定相同请求的依据 |
 | --- | --- |
-| 图片 JSON | 同一提交路径、完全相同的原始请求字节；空白或字段顺序变化也可能冲突 |
-| 图片 multipart | 同一提交路径、完全相同的原始请求字节；重新执行 `curl -F` 可能因 boundary 变化而冲突 |
+| 普通图片 JSON | 同一提交路径和完全相同的原始请求字节。空白或字段顺序变化也可能冲突 |
+| 普通图片 multipart | 同一提交路径和完全相同的原始请求字节。重新执行 `curl -F` 可能因 boundary 变化而冲突 |
+| 图片超分 JSON 或 multipart | 同一提交格式、模型、原图 URL 或文件内容、倍率及输出格式 |
 | 视频 JSON | 同一提交路径与原始请求字节 |
 | 视频 multipart 生成 | 规范化 part 摘要；仅 boundary 变化不创建新任务，字段顺序、part 头、文件名、MIME 或内容变化可能冲突 |
 
@@ -197,6 +200,56 @@ JSON 帧参数必须是整数，不能是数字字符串、`null` 或小数。�
 ```
 
 仍需填写 `prompt`，编辑还须提供至少一张有效参考图。没有具备所需规格和参数能力的渠道时，请求在创建任务前被拒绝。其余响应、查询、错误与兼容入口沿用本文规则，无需识别专用错误码。
+
+### 4.5 图片超分
+
+使用 `POST /v1/images/upscales_async` 提交一张原图。模型可选 `upscale-lanczos`（基础放大）、`upscale-span-48`（细节增强）或 `upscale-realesrgan`（去噪增强），以当前 API Key 开通的模型为准。
+
+| 参数 | 类型 | 可用值与默认值 |
+| --- | --- | --- |
+| `model` | 字符串，必填 | 已开通的超分模型 ID |
+| `image` | 字符串或文件，必填 | JSON 填一个公网 HTTPS 直链，最长 8192 字节，无需登录或额外请求头。multipart 上传一个 PNG、JPEG 或静态 WebP 文件 |
+| `scale` | 数字，必填 | 1.0–4.0，步长 0.1。JSON 使用数字，multipart 在表单中填写倍率 |
+| `output_format` | 字符串，可选 | 默认 `png`，也可填 `jpeg`。需要保留透明度时使用 PNG |
+
+原图与成品的最长边上限为 16,384 像素，总像素上限为 134,400,000。细节增强和去噪增强的原图还受最长边 4,096 像素和总像素 8,400,000 的限制。单文件大小上限为 64 MiB，平台默认单张原图和成品下载上限为 32 MiB、解码上限为 80,000,000 像素。实际限制取适用配置中较严格的值。
+
+公网直链示例
+
+```bash
+curl --fail-with-body "$BASE_URL/v1/images/upscales_async" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H 'Idempotency-Key: upscale-url-001' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"upscale-lanczos","image":"https://example.com/input.jpg","scale":1.4}'
+```
+
+文件上传示例
+
+```bash
+curl --fail-with-body "$BASE_URL/v1/images/upscales_async" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H 'Idempotency-Key: upscale-file-001' \
+  -F 'model=upscale-span-48' \
+  -F 'image=@input.png' \
+  -F 'scale=2.6'
+```
+
+受理返回 HTTP 202、`task_id` 和 `query_url`。保存回包中的任务号，用提交时的同一个 Key 请求 `query_url`，或将任务号代入以下查询路径。
+
+```bash
+TASK_ID='替换为实际返回的 task_id'
+curl --fail-with-body "$BASE_URL/v1/images/upscales_async/$TASK_ID" \
+  -H "Authorization: Bearer $API_KEY"
+```
+
+`status` 为 `queued` 或 `processing` 时，按 `Retry-After` 继续查询。任务成功且 `result_expired=false` 时下载 `data[0].url`，用 `data[0].width` 和 `data[0].height` 读取实际尺寸。任务失败时查看 `error_code`、`fail_reason` 和 `billing_status`。
+
+提交公网直链时，平台先把原链接交给上游。上游在受理前明确拒绝原图，或已知上游任务确认因下载原图失败结束且未扣费时，平台尝试下载并校验原图。校验通过后，平台在原任务内继续用文件处理。
+
+提交响应丢失时，用原 API Key、原幂等键和相同内容重试。已拿到任务号后查询原任务。若原图读取最终失败，可用新幂等键上传文件。
+
+倍率分别应用于宽、高，两项各自四舍五入。费用按倍率向上匹配 1×、2×、3×、4× 四档张价。原图 1000×800、倍率 1.4 时，成品为 1400×1120，按 2× 档收费。受理时锁定价格和分组倍率，成功交付后结算一次，确认失败后释放预扣。执行或账务等待核对时，以原任务的 `billing_status` 为准。
 
 ## 5. 异步视频
 
@@ -331,7 +384,7 @@ curl -i -sS "$BASE_URL/v1/videos/extensions_async" \
 
 ### 6.1 `GET /v1/media/tasks_async/{task_id}`
 
-图片和视频共用查询入口，返回字段可随媒体类型有所不同。HTTP 200 表示查询成功，任务本身可能失败。
+普通异步图片和视频共用此入口，返回字段随媒体类型变化。HTTP 200 表示查询成功，任务结果以响应中的 `status` 为准。图片超分使用专用查询入口，详见[第 4.5 节](#45-图片超分)。
 
 | 字段 | 说明 |
 | --- | --- |

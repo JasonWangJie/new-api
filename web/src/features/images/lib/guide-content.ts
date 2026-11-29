@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 export const ASYNC_IMAGE_ENDPOINTS = [
   ['POST', '/v1/images/generations_async', 'JSON / multipart'],
   ['POST', '/v1/images/edits_async', 'JSON / multipart'],
+  ['POST', '/v1/images/upscales_async', 'JSON / multipart'],
+  ['GET', '/v1/images/upscales_async/{task_id}', 'JSON'],
   ['POST', '/v1/videos/generations_async', 'JSON / multipart'],
   ['POST', '/v1/videos/edits_async', 'JSON'],
   ['POST', '/v1/videos/extensions_async', 'JSON'],
@@ -149,6 +151,19 @@ export function asyncImageGuide(
           ),
         },
       ],
+    },
+    {
+      id: 'upscale',
+      title: t('Image upscale'),
+      paragraphs: [
+        t(
+          'Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.'
+        ),
+        t(
+          'The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.'
+        ),
+      ],
+      examples: [],
     },
     {
       id: 'gif-svg',

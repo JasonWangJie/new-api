@@ -40,12 +40,36 @@ afterEach(async () => {
   i18next.removeResourceBundle('zhTW', 'translation')
 })
 
-test('links to the upscale guide and explains fractional scales and the upload fallback', () => {
+test('shows dedicated upscale endpoints and a navigable guide section', () => {
   render(<AsyncImageGuide />)
 
   expect(
     screen.getByRole('link', { name: 'Image upscale API docs' })
   ).toHaveAttribute('href', '/image-upscale-api-docs')
+  expect(
+    within(screen.getByRole('navigation', { name: 'On this page' })).getByRole(
+      'link',
+      { name: 'Image upscale' }
+    )
+  ).toHaveAttribute('href', '#image-guide-upscale')
+  const heading = screen.getByRole('heading', { name: 'Image upscale' })
+  expect(heading.closest('section')).toHaveAttribute(
+    'id',
+    'image-guide-upscale'
+  )
+  expect(heading.closest('section')).toHaveTextContent(
+    'Poll the returned query_url with the same API key.'
+  )
+  expect(
+    screen.getByRole('row', {
+      name: 'POST /v1/images/upscales_async JSON / multipart',
+    })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('row', {
+      name: 'GET /v1/images/upscales_async/{task_id} JSON',
+    })
+  ).toBeVisible()
   expect(
     screen.getByText(/scales from 1\.0 to 4\.0 in steps of 0\.1/)
   ).toHaveTextContent(

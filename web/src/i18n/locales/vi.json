@@ -1274,6 +1274,7 @@
     "Choose an API key and model, then describe the video you want to create.": "Chọn khóa API và mô hình, rồi mô tả video bạn muốn tạo.",
     "Choose an enabled API key from your account to retest.": "Chọn một khóa API đang hoạt động trong tài khoản của bạn để kiểm tra lại.",
     "Choose an enabled provider and model first. Model names, duration, resolution and media inputs are provider-specific; changing only provider does not convert a request.": "Trước tiên chọn nhà cung cấp và mẫu đã bật. Tên mẫu, thời lượng, độ phân giải và đầu vào tùy nhà cung cấp; chỉ đổi provider không chuyển đổi định dạng yêu cầu.",
+    "Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.": "Chọn một mô hình phóng to đang bật và gửi một ảnh gốc qua URL HTTPS công khai hoặc tải tệp lên bằng multipart. Thăm dò query_url được trả về bằng cùng khóa API.",
     "Choose and order the groups this API key will try.": "Chọn và sắp xếp các nhóm mà khóa API này sẽ thử.",
     "Choose another file": "Chọn tệp khác",
     "Choose between default expanded, compact icon-only, or full layout mode": "Chọn giữa chế độ mở rộng mặc định, chế độ chỉ biểu tượng thu gọn, hoặc chế độ bố cục đầy đủ",

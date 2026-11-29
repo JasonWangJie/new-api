@@ -1274,6 +1274,7 @@
     "Choose an API key and model, then describe the video you want to create.": "Choose an API key and model, then describe the video you want to create.",
     "Choose an enabled API key from your account to retest.": "Choose an enabled API key from your account to retest.",
     "Choose an enabled provider and model first. Model names, duration, resolution and media inputs are provider-specific; changing only provider does not convert a request.": "Choose an enabled provider and model first. Model names, duration, resolution and media inputs are provider-specific; changing only provider does not convert a request.",
+    "Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.": "Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.",
     "Choose and order the groups this API key will try.": "Choose and order the groups this API key will try.",
     "Choose another file": "Choose another file",
     "Choose between default expanded, compact icon-only, or full layout mode": "Choose between default expanded, compact icon-only, or full layout mode",

@@ -1274,6 +1274,7 @@
     "Choose an API key and model, then describe the video you want to create.": "Выберите API-ключ и модель, затем опишите видео, которое хотите создать.",
     "Choose an enabled API key from your account to retest.": "Для повторного теста выберите активный ключ API своей учётной записи.",
     "Choose an enabled provider and model first. Model names, duration, resolution and media inputs are provider-specific; changing only provider does not convert a request.": "Выберите включённого провайдера и модель. Имена моделей, длительность, разрешение и входные материалы зависят от провайдера; замена только provider не преобразует запрос.",
+    "Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.": "Выберите доступную модель увеличения и отправьте одно исходное изображение по общедоступному HTTPS-адресу или файлом в multipart. Проверяйте возвращённый query_url с тем же ключом API.",
     "Choose and order the groups this API key will try.": "Выберите и упорядочьте группы, которые будет использовать этот API-ключ.",
     "Choose another file": "Выбрать другой файл",
     "Choose between default expanded, compact icon-only, or full layout mode": "Выберите между развернутым по умолчанию, компактным (только иконки) или полным режимом макета",

@@ -86,11 +86,6 @@ export function AsyncImageGuide() {
                 >
                   {t('Image upscale API docs')}
                 </a>
-                <p className='text-muted-foreground text-sm'>
-                  {t(
-                    'The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.'
-                  )}
-                </p>
               </div>
               <p className='text-muted-foreground mt-3 text-sm'>
                 {t(

@@ -1274,6 +1274,7 @@
     "Choose an API key and model, then describe the video you want to create.": "API キーとモデルを選択して、作成したい動画を説明してください。",
     "Choose an enabled API key from your account to retest.": "再テストには、ご自身のアカウントで有効な API キーを選択してください。",
     "Choose an enabled provider and model first. Model names, duration, resolution and media inputs are provider-specific; changing only provider does not convert a request.": "有効なプロバイダーとモデルを選択してください。モデル名、長さ、解像度、素材の形式はプロバイダーごとに異なり、provider の変更だけではリクエストは変換されません。",
+    "Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.": "有効な超解像モデルを選び、公開 HTTPS URL または multipart ファイルで元画像を 1 枚送信します。同じ API キーで返された query_url をポーリングしてください。",
     "Choose and order the groups this API key will try.": "この API キーが試行するグループを選択して並べ替えます。",
     "Choose another file": "別のファイルを選択",
     "Choose between default expanded, compact icon-only, or full layout mode": "デフォルトの展開表示、コンパクトなアイコンのみ、またはフルレイアウトモードから選択します",

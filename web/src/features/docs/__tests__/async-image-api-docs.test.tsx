@@ -142,6 +142,15 @@ describe('public async image API documentation', () => {
         name: 'POST /v1/images/generations_async',
       })
     ).toBeInTheDocument()
+    expect(
+      within(article).getByRole('cell', {
+        name: 'GET /v1/images/upscales_async/{task_id}',
+      })
+    ).toBeInTheDocument()
+    expect(
+      within(article).getByRole('heading', { name: '4.5 图片超分' })
+    ).toHaveAttribute('id', '45-图片超分')
+    expect(article).toHaveTextContent('upscale-file-001')
     expect(article.querySelector('pre code')).toHaveTextContent(
       "export BASE_URL='https://api.your-domain.com'"
     )
