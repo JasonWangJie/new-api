@@ -7153,7 +7153,7 @@
     "The user who made the requests": "Người dùng đã thực hiện các yêu cầu",
     "The user will see the reason and can use these recharge orders in a new application.": "Người dùng sẽ thấy lý do và có thể chọn lại các đơn nạp trong yêu cầu mới.",
     "The vendor no longer exists. Reload the vendor list.": "Nhà cung cấp không còn tồn tại. Hãy tải lại danh sách.",
-    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. If an image URL fails, upload the original image.": "Bàn làm việc và API hỗ trợ hệ số từ 1,0 đến 4,0, theo bước 0,1. Nếu không tải được ảnh từ URL, hãy tải ảnh gốc lên.",
+    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.": "Bàn làm việc và API hỗ trợ hệ số từ 1,0 đến 4,0, theo bước 0,1. Nền tảng ưu tiên URL ảnh. Nếu tải xuống từ xa thất bại, nền tảng sẽ thử dùng tệp trong cùng tác vụ. Nếu tác vụ không đọc được ảnh, hãy tải tệp gốc lên.",
     "Theme": "Chủ đề",
     "Theme preset": "Tùy chỉnh chủ đề",
     "Theme Settings": "Cài đặt chủ đề",

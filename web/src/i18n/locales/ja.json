@@ -7153,7 +7153,7 @@
     "The user who made the requests": "リクエストを行ったユーザー",
     "The user will see the reason and can use these recharge orders in a new application.": "ユーザーには却下理由が表示され、これらの注文を新しい申請で再利用できます。",
     "The vendor no longer exists. Reload the vendor list.": "プロバイダーは既に削除されています。一覧を再読み込みしてください。",
-    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. If an image URL fails, upload the original image.": "ワークベンチと API では、1.0 から 4.0 までの倍率を 0.1 刻みで指定できます。画像 URL から読み込めない場合は、元画像をアップロードしてください。",
+    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.": "ワークベンチと API は 1.0 から 4.0 までの倍率を 0.1 刻みで指定できます。まず画像 URL を使用し、リモートでのダウンロードに失敗した場合は同じタスクでファイルによる処理を試みます。タスクで画像を読み込めなかった場合は、元のファイルをアップロードしてください。",
     "Theme": "テーマ",
     "Theme preset": "テーマプリセット",
     "Theme Settings": "テーマ設定",

@@ -347,6 +347,9 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		}
 		if request.ReferenceTransportUsed != nil {
 			*request.ReferenceTransportUsed = "local"
+			if request.InputFormat == "json" && len(request.UpscaleInput) == 0 {
+				*request.ReferenceTransportUsed = "remote"
+			}
 		}
 	} else if request.Platform == "openai" {
 		if channel.Type == constant.ChannelTypeOpenAI {
@@ -669,7 +672,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		if err := helper.ModelMappedHelper(c, info, parsed); err != nil {
 			return nil, model.AsyncImageBill{}, err
 		}
-		resultURL, err := executeUpscaleUpstream(ctx, &task, request, info, upstreamBeforeInvoke)
+		resultURL, err := executeUpscaleUpstream(ctx, &task, &request, info, cfg, upstreamBeforeInvoke)
 		if err != nil {
 			return nil, model.AsyncImageBill{}, err
 		}
@@ -1136,7 +1139,7 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 		return nil, model.AsyncImageBill{}, classifyAsyncImageOutputFailure(task, err)
 	}
 	if request.Kind == service.AsyncImageKindUpscale {
-		if err := validateAsyncImageUpscaleOutput(request, images); err != nil {
+		if err := validateAsyncImageUpscaleOutput(request, images, cfg); err != nil {
 			return nil, model.AsyncImageBill{}, err
 		}
 		images[0].SourceURL = ""
@@ -1186,8 +1189,11 @@ func recordAsyncImageUpstreamJob(ctx context.Context, task *model.AsyncImageTask
 		*task = current
 		return nil
 	}
-	if current.UpstreamTaskId != "" && (current.RequestType != service.AsyncImageKindUpscale || current.UpstreamTaskId != current.UpscaleSubmissionHandle()) {
-		return model.ErrImageConflict
+	if current.UpstreamTaskId != "" {
+		if current.RequestType != service.AsyncImageKindUpscale || current.UpstreamTaskId != task.UpstreamTaskId ||
+			current.UpstreamTaskId != current.UpscaleSubmissionHandle() && current.UpstreamTaskId != current.UpscaleFallbackSubmissionHandle() {
+			return model.ErrImageConflict
+		}
 	}
 	if err := model.TransitionImageTask(ctx, current, map[string]any{"upstream_task_id": id}, "upstream_accepted", "", ""); err != nil {
 		return err

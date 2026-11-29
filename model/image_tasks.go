@@ -332,6 +332,13 @@ func (task AsyncImageTask) UpscaleSubmissionHandle() string {
 	return "yali:" + hex.EncodeToString(sum[:])
 }
 
+// UpscaleFallbackSubmissionHandle identifies the multipart replacement for a
+// definitively failed URL submission. The two bodies cannot share a key.
+func (task AsyncImageTask) UpscaleFallbackSubmissionHandle() string {
+	sum := sha256.Sum256([]byte("yali-image-upscale-file\x00" + task.TaskId))
+	return "yali:" + hex.EncodeToString(sum[:])
+}
+
 // StartImageRetryPolicyAction records a poll/download/billing attempt at its
 // execution boundary without consuming a generation resubmission allowance.
 func StartImageRetryPolicyAction(ctx context.Context, task AsyncImageTask) error {

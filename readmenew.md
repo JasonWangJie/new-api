@@ -1,5 +1,9 @@
 # new-api 补充说明与功能索引
 
+## 图片超分优先使用直链（2026-11-29，待提交，未发布）
+
+提交公网 HTTPS 原图时，平台校验链接格式并受理任务，随后异步将直链交给上游。若上游在创建任务前明确拒绝原图，或已知上游任务确认因下载失败而结束且未扣费，平台尝试下载并校验原图，通过后在原任务内改用文件，沿用原预扣额度。链接读取的最终错误通过原任务查询。 [调用文档](web/src/features/docs/data/image-upscale-api.zh.md) · [回退说明](wiki/03-异步图像系统.md#image-upscale-url-first-20261129) · [本月台账](wiki/14-2026年11月代码变更台账.md#image-upscale-url-first-20261129)
+
 ## 图片超分（2026-11-28，待提交，未发布）
 
 图片工作台支持一张原图和 1.0–4.0 倍小数输入，步长 0.1，并保留四个整数倍率快捷选项。结果进入现有图片任务中心。对外提供独立的 `POST /v1/images/upscales_async` 和 `GET /v1/images/upscales_async/{task_id}`。计费向上取整匹配模型的四档张价。接入文档记录原图下载失败的文件上传回退、上游恢复、发布后渠道与号池配置及售价核算。 [调用文档](web/src/features/docs/data/image-upscale-api.zh.md) · [渠道和计费配置](wiki/03-异步图像系统.md#image-upscale-20261128) · [本月台账](wiki/14-2026年11月代码变更台账.md#image-upscale-20261128)

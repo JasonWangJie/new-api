@@ -7153,7 +7153,7 @@
     "The user who made the requests": "The user who made the requests",
     "The user will see the reason and can use these recharge orders in a new application.": "The user will see the reason and can use these recharge orders in a new application.",
     "The vendor no longer exists. Reload the vendor list.": "The vendor no longer exists. Reload the vendor list.",
-    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. If an image URL fails, upload the original image.": "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. If an image URL fails, upload the original image.",
+    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.": "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.",
     "Theme": "Theme",
     "Theme preset": "Theme preset",
     "Theme Settings": "Theme Settings",

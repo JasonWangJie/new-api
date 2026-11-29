@@ -7153,7 +7153,7 @@
     "The user who made the requests": "发起请求的用户",
     "The user will see the reason and can use these recharge orders in a new application.": "用户将看到拒绝原因，并可在新申请中再次选择这些充值订单。",
     "The vendor no longer exists. Reload the vendor list.": "供应商已不存在，请重新加载供应商列表。",
-    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. If an image URL fails, upload the original image.": "工作台和 API 支持 1.0 到 4.0 倍，步长为 0.1。图片链接读取失败时，请上传原图。",
+    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.": "工作台和 API 支持 1.0 到 4.0 倍，步长为 0.1。平台优先使用图片链接，远端下载失败后会在同一任务中尝试改用文件。如果任务最终无法读取图片，请上传原文件。",
     "Theme": "主题",
     "Theme preset": "主题预设",
     "Theme Settings": "主题设置",

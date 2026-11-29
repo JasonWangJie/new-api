@@ -41,6 +41,7 @@ type AsyncImageRequest struct {
 	UpscaleInputContentType  string                       `json:"upscale_input_content_type,omitempty"`
 	UpscaleInputWidth        int                          `json:"upscale_input_width,omitempty"`
 	UpscaleInputHeight       int                          `json:"upscale_input_height,omitempty"`
+	UpscaleFileFallback      bool                         `json:"upscale_file_fallback,omitempty"`
 	RetestChannelID          int                          `json:"retest_channel_id,omitempty"`
 	LocalReferencesRequested bool                         `json:"local_references_requested,omitempty"`
 	MixedRouting             *ImageMixedRouting           `json:"mixed_routing,omitempty"`

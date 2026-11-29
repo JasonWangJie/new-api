@@ -7153,7 +7153,7 @@
     "The user who made the requests": "L'utilisateur à l'origine des requêtes",
     "The user will see the reason and can use these recharge orders in a new application.": "L’utilisateur verra le motif et pourra réutiliser ces recharges dans une nouvelle demande.",
     "The vendor no longer exists. Reload the vendor list.": "Ce fournisseur n’existe plus. Rechargez la liste.",
-    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. If an image URL fails, upload the original image.": "L’espace de travail et l’API acceptent les facteurs de 1,0 à 4,0, par pas de 0,1. Si l’URL de l’image échoue, importez l’image d’origine.",
+    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.": "L’espace de travail et l’API acceptent les facteurs de 1,0 à 4,0, par pas de 0,1. La plateforme essaie d’abord l’URL de l’image. Si le téléchargement distant échoue, elle tente d’utiliser un fichier dans la même tâche. Si la tâche ne parvient pas à lire l’image, importez le fichier d’origine.",
     "Theme": "Thème",
     "Theme preset": "Préréglage du thème",
     "Theme Settings": "Paramètres du thème",

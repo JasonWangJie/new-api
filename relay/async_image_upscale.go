@@ -25,18 +25,30 @@ const upscaleSubmitPath = "/v1/images/edits/async"
 
 var upscaleDownloadProfile = dto.UpstreamAsyncProfile{ID: "yali-upscale", MediaType: dto.UpstreamAsyncMediaImage}
 
-func validateAsyncImageUpscaleOutput(request service.AsyncImageRequest, images []service.ImageBytes) error {
-	if len(images) != 1 || images[0].Width != request.UpscaleWidth || images[0].Height != request.UpscaleHeight || images[0].ContentType != "image/"+request.UpscaleOutputFormat {
+func validateAsyncImageUpscaleOutput(request service.AsyncImageRequest, images []service.ImageBytes, cfg service.ImageRuntimeConfig) error {
+	if len(images) != 1 {
+		return &service.AsyncImageFailure{Code: 607, InternalCode: "output_parse_failed", Message: "Upstream upscale task must return one image"}
+	}
+	image := images[0]
+	if image.Width <= 0 || image.Height <= 0 || max(image.Width, image.Height) > service.UpscaleMaxEdge || int64(image.Width)*int64(image.Height) > min(cfg.DownloadMaxPixels, service.UpscaleMaxPixels) {
+		return &service.AsyncImageFailure{Code: 607, InternalCode: "output_parse_failed", Message: "Upstream upscale result exceeds the output dimensions limit"}
+	}
+	knownDimensions := request.UpscaleWidth != 0 || request.UpscaleHeight != 0
+	if (knownDimensions && (image.Width != request.UpscaleWidth || image.Height != request.UpscaleHeight)) || image.ContentType != "image/"+request.UpscaleOutputFormat {
 		return &service.AsyncImageFailure{Code: 607, InternalCode: "output_parse_failed", Message: "Upstream upscale result does not match the requested dimensions or format"}
 	}
 	return nil
 }
 
 type upscaleUpstreamResponse struct {
-	TaskID string `json:"task_id"`
-	Model  string `json:"model"`
-	Status string `json:"status"`
-	Error  struct {
+	TaskID  string `json:"task_id"`
+	Model   string `json:"model"`
+	Status  string `json:"status"`
+	Billing *struct {
+		ChargedMinor *int64 `json:"charged_minor"`
+	} `json:"billing"`
+	Error struct {
+		Type    string `json:"type"`
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -47,7 +59,11 @@ type upscaleUpstreamResponse struct {
 	} `json:"result"`
 }
 
-func executeUpscaleUpstream(ctx context.Context, task *model.AsyncImageTask, request service.AsyncImageRequest, info *relaycommon.RelayInfo, beforeInvoke func() error) (string, error) {
+func executeUpscaleUpstream(ctx context.Context, task *model.AsyncImageTask, request *service.AsyncImageRequest, info *relaycommon.RelayInfo, cfg service.ImageRuntimeConfig, beforeInvoke func() error) (string, error) {
+	return executeUpscaleWithURLFallback(ctx, task, request, info, cfg, beforeInvoke, service.PrepareAsyncImageUpscaleFallback)
+}
+
+func executeUpscaleWithURLFallback(ctx context.Context, task *model.AsyncImageTask, request *service.AsyncImageRequest, info *relaycommon.RelayInfo, cfg service.ImageRuntimeConfig, beforeInvoke func() error, prepareFallback func(context.Context, *service.AsyncImageRequest, service.ImageRuntimeConfig) error) (string, error) {
 	base, err := url.Parse(strings.TrimRight(info.ChannelBaseUrl, "/"))
 	if err != nil || base.Hostname() == "" || (base.Scheme != "https" && base.Scheme != "http") || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.Path != "" {
 		return "", &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_channel_base", Message: "Upscale channel base URL is invalid"}
@@ -59,9 +75,14 @@ func executeUpscaleUpstream(ctx context.Context, task *model.AsyncImageTask, req
 	transport := *client
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	handle := task.UpscaleSubmissionHandle()
+	if request.UpscaleFileFallback {
+		handle = task.UpscaleFallbackSubmissionHandle()
+	}
 	key := strings.TrimPrefix(handle, "yali:")
+	urlInput := request.InputFormat == "json" && !request.UpscaleFileFallback && len(request.UpscaleInput) == 0
 	var response *http.Response
 	var payload upscaleUpstreamResponse
+	submitted := false
 	if current := task.UpstreamTaskId; current != "" {
 		path := "/v1/images/tasks/" + url.PathEscape(current)
 		if current == handle {
@@ -75,32 +96,88 @@ func executeUpscaleUpstream(ctx context.Context, task *model.AsyncImageTask, req
 		if err != nil {
 			return "", service.AsyncImageTransportFailure(err, *task, response != nil, nil)
 		}
-		if response.StatusCode != http.StatusNotFound || current != handle {
-			return consumeUpscaleUpstreamResponse(ctx, task, info.UpstreamModelName, response, payload, false, handle)
+		if response.StatusCode == http.StatusNotFound && current == handle && payload.TaskID == "" && payload.Status == "" && payload.Billing == nil && len(payload.Result.Data) == 0 {
+			response = nil
 		}
+	}
+	if response == nil {
+		submit, err := buildUpscaleUpstreamRequest(ctx, base.String()+upscaleSubmitPath, info, key, *request, urlInput)
+		if err != nil {
+			return "", err
+		}
+		if task.UpstreamTaskId == "" {
+			if err := beforeInvoke(); err != nil {
+				return "", err
+			}
+			task.UpstreamTaskId = handle
+		}
+		response, payload, err = doUpscaleUpstreamRequest(&transport, submit, info.ApiKey)
+		if err != nil {
+			return "", service.AsyncImageTransportFailure(err, *task, response != nil, nil)
+		}
+		submitted = true
+	}
+	if urlInput && upscaleURLDownloadRefused(task.UpstreamTaskId, handle, info.UpstreamModelName, response.StatusCode, payload, submitted) {
+		replacement := *request
+		fallbackConfig := cfg
+		if limit := info.ChannelSetting.ImageMaxReferenceBytes; limit != nil && *limit > 0 {
+			fallbackConfig.DownloadMaxBytes = min(fallbackConfig.DownloadMaxBytes, *limit)
+		}
+		if err := prepareFallback(ctx, &replacement, fallbackConfig); err != nil {
+			if ctx.Err() != nil {
+				return "", service.AsyncImageTransportFailure(ctx.Err(), *task, false, nil)
+			}
+			return "", &service.AsyncImageFailure{Code: 602, InternalCode: "reference_download_failed", Message: "The original image could not be fetched or validated for upload: " + err.Error(), UpstreamTerminal: true}
+		}
+		handle = task.UpscaleFallbackSubmissionHandle()
+		key = strings.TrimPrefix(handle, "yali:")
+		submit, err := buildUpscaleUpstreamRequest(ctx, base.String()+upscaleSubmitPath, info, key, replacement, false)
+		if err != nil {
+			return "", &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_reference_image", Message: "The original image exceeds the requirements of the selected channel", UpstreamTerminal: true}
+		}
+		if err := service.CheckpointAsyncImageUpscaleFallback(ctx, task, &replacement); err != nil {
+			if errors.Is(err, model.ErrAsyncQueueFull) {
+				return "", &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_reference_image", Message: "The original image exceeds the available fallback upload capacity", UpstreamTerminal: true}
+			}
+			return "", &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_receipt_unstored", Message: "The image upload fallback could not be stored"}
+		}
+		*request = replacement
+		response, payload, err = doUpscaleUpstreamRequest(&transport, submit, info.ApiKey)
+		if err != nil {
+			return "", service.AsyncImageTransportFailure(err, *task, response != nil, nil)
+		}
+		submitted = true
+	}
+	return consumeUpscaleUpstreamResponse(ctx, task, info.UpstreamModelName, response, payload, submitted, handle)
+}
+
+func buildUpscaleUpstreamRequest(ctx context.Context, endpoint string, info *relaycommon.RelayInfo, key string, request service.AsyncImageRequest, urlInput bool) (*http.Request, error) {
+	scale := float64(request.UpscaleScaleTenths) / 10
+	if urlInput {
+		if len(request.Parts) != 1 || request.Parts[0].URL == "" {
+			return nil, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_reference_image", Message: "Original image URL is unavailable"}
+		}
+		body, err := common.Marshal(struct {
+			Model        string  `json:"model"`
+			Image        string  `json:"image"`
+			Scale        float64 `json:"scale"`
+			OutputFormat string  `json:"output_format"`
+		}{info.UpstreamModelName, request.Parts[0].URL, scale, request.UpscaleOutputFormat})
+		if err != nil {
+			return nil, err
+		}
+		upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		upstream.Header.Set("Content-Type", "application/json")
+		upstream.Header.Set("Idempotency-Key", key)
+		return upstream, nil
 	}
 	limit := info.ChannelSetting.ImageMaxReferenceBytes
 	if len(request.UpscaleInput) == 0 || limit != nil && *limit > 0 && int64(len(request.UpscaleInput)) > *limit || !service.ImageUpscaleModelSupportsInput(info.UpstreamModelName, request.UpscaleInputWidth, request.UpscaleInputHeight) {
-		return "", &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_reference_image", Message: "Original image is unavailable or exceeds the selected channel limit"}
+		return nil, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_reference_image", Message: "Original image is unavailable or exceeds the selected channel limit"}
 	}
-	submit, err := buildUpscaleUpstreamRequest(ctx, base.String()+upscaleSubmitPath, info.UpstreamModelName, key, request)
-	if err != nil {
-		return "", err
-	}
-	if task.UpstreamTaskId == "" {
-		if err := beforeInvoke(); err != nil {
-			return "", err
-		}
-		task.UpstreamTaskId = handle
-	}
-	response, payload, err = doUpscaleUpstreamRequest(&transport, submit, info.ApiKey)
-	if err != nil {
-		return "", service.AsyncImageTransportFailure(err, *task, response != nil, nil)
-	}
-	return consumeUpscaleUpstreamResponse(ctx, task, info.UpstreamModelName, response, payload, true, handle)
-}
-
-func buildUpscaleUpstreamRequest(ctx context.Context, endpoint, model, key string, request service.AsyncImageRequest) (*http.Request, error) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	// Persisting the task-derived boundary keeps the entire retry body stable.
@@ -108,8 +185,8 @@ func buildUpscaleUpstreamRequest(ctx context.Context, endpoint, model, key strin
 		return nil, err
 	}
 	for _, field := range []struct{ name, value string }{
-		{"model", model},
-		{"scale", strconv.FormatFloat(float64(request.UpscaleScaleTenths)/10, 'f', -1, 64)},
+		{"model", info.UpstreamModelName},
+		{"scale", strconv.FormatFloat(scale, 'f', -1, 64)},
 		{"output_format", request.UpscaleOutputFormat},
 	} {
 		if err := form.WriteField(field.name, field.value); err != nil {
@@ -154,11 +231,51 @@ func doUpscaleUpstreamRequest(client *http.Client, request *http.Request, apiKey
 	if err == nil && len(body) != 0 {
 		err = common.Unmarshal(body, &payload)
 	}
-	if err != nil && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
-		// A provider or its edge may return plain text for capacity or 404.
-		err = nil
+	if err != nil && (response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError) {
+		// A provider or its edge may return plain text for transient errors.
+		return response, upscaleUpstreamResponse{}, nil
 	}
 	return response, payload, err
+}
+
+func upscaleURLDownloadRefused(current, handle, model string, status int, payload upscaleUpstreamResponse, submitted bool) bool {
+	if len(payload.Result.Data) != 0 || payload.Model != "" && payload.Model != model {
+		return false
+	}
+	if payload.Billing != nil && payload.Billing.ChargedMinor != nil && *payload.Billing.ChargedMinor != 0 {
+		return false
+	}
+	if payload.TaskID == "" {
+		if !submitted || status != http.StatusBadRequest || current != handle || payload.Status != "" || payload.Billing != nil {
+			return false
+		}
+	} else if status < http.StatusOK || status >= http.StatusMultipleChoices || payload.Status != "failed" || payload.Billing == nil || payload.Billing.ChargedMinor == nil ||
+		!validUpscaleUpstreamID(payload.TaskID) || current != handle && current != payload.TaskID {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(payload.Error.Code))
+	switch code {
+	case "image_download_failed", "image_fetch_failed", "image_url_download_failed", "image_url_fetch_failed", "reference_download_failed", "reference_image_download_failed":
+		return true
+	case "invalid_image":
+		message := strings.ToLower(strings.TrimSpace(payload.Error.Message))
+		message = strings.TrimRight(message, ".。！!")
+		if payload.TaskID == "" && payload.Error.Type == "upscale_error" &&
+			message == "input image is invalid, unsupported or exceeds limits" {
+			// YALI uses this HTTP 400 envelope for a URL it cannot resolve.
+			// Require full local validation before changing the input transport.
+			return true
+		}
+		switch message {
+		case "image download failed", "image fetch failed", "failed to download image", "failed to fetch image", "failed to download image from url", "failed to fetch image from url", "could not download image", "could not fetch image", "下载图片失败", "图片下载失败", "无法下载图片", "原图下载失败", "无法下载原图", "参考图下载失败", "无法下载参考图":
+			return true
+		}
+	}
+	return false
+}
+
+func validUpscaleUpstreamID(id string) bool {
+	return strings.HasPrefix(id, "upscale_") && len(id) > len("upscale_") && len(id) <= 191 && !strings.ContainsAny(id, "/?#\\\r\n")
 }
 
 func consumeUpscaleUpstreamResponse(ctx context.Context, task *model.AsyncImageTask, upstreamModel string, response *http.Response, payload upscaleUpstreamResponse, submitted bool, handle string) (string, error) {
@@ -169,13 +286,20 @@ func consumeUpscaleUpstreamResponse(ctx context.Context, task *model.AsyncImageT
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		providerCode := service.SanitizeAsyncImageDiagnostic(payload.Error.Code, 120)
-		if submitted && (status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusPaymentRequired || status == http.StatusForbidden || status == http.StatusUnprocessableEntity) {
+		knownTask := validUpscaleUpstreamID(payload.TaskID) && (task.UpstreamTaskId == handle || task.UpstreamTaskId == payload.TaskID) && (payload.Model == "" || payload.Model == upstreamModel)
+		if knownTask && task.UpstreamTaskId != payload.TaskID {
+			if err := recordAsyncImageUpstreamJob(ctx, task, payload.TaskID); err != nil {
+				return "", &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_receipt_unstored", Message: "Upstream upscale task receipt could not be stored"}
+			}
+		}
+		if submitted && payload.TaskID == "" && payload.Status == "" && payload.Billing == nil && len(payload.Result.Data) == 0 &&
+			(status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusPaymentRequired || status == http.StatusForbidden) {
 			return "", &service.AsyncImageFailure{Code: 604, InternalCode: "upstream_submission_rejected", Message: "The upstream service rejected the image upscale request", HTTPStatus: status, ProviderCode: providerCode, UpstreamTerminal: true}
 		}
 		return "", &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_poll_http_error", Message: "The upscale task could not be confirmed by the upstream service", HTTPStatus: status, ProviderCode: providerCode, RetryAfter: retryAfter}
 	}
 	id := payload.TaskID
-	if !strings.HasPrefix(id, "upscale_") || len(id) > 191 || strings.ContainsAny(id, "/?#\\\r\n") || (task.UpstreamTaskId != handle && task.UpstreamTaskId != id) || (payload.Model != "" && payload.Model != upstreamModel) {
+	if !validUpscaleUpstreamID(id) || (task.UpstreamTaskId != handle && task.UpstreamTaskId != id) || (payload.Model != "" && payload.Model != upstreamModel) {
 		return "", &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_receipt_invalid", Message: "Upstream upscale task receipt is invalid"}
 	}
 	if task.UpstreamTaskId != id {

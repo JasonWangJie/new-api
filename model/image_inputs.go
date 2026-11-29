@@ -26,38 +26,8 @@ func SaveAsyncImageLocalReferences(ctx context.Context, task *AsyncImageTask, ci
 		return ErrAsyncQueueFull
 	}
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var user User
-		if err := lockForUpdate(tx).Where("id = ?", task.UserId).Take(&user).Error; err != nil {
+		if err := checkAsyncImageRequestGrowth(tx, *task, int64(len(cipher))); err != nil {
 			return err
-		}
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			var packet int64
-			if err := tx.Raw("SELECT @@max_allowed_packet").Scan(&packet).Error; err != nil {
-				return err
-			}
-			if packet <= 65536 || int64(len(cipher)) > packet-65536 {
-				return ErrAsyncQueueFull
-			}
-		}
-		tokenLimit := int64(max(1, common.GetEnvOrDefault("ASYNC_MEDIA_TOKEN_PENDING_BYTES", 128<<20)))
-		userLimit := int64(max(1, common.GetEnvOrDefault("ASYNC_MEDIA_USER_PENDING_BYTES", 512<<20)))
-		var usage []struct {
-			TokenID int
-			Bytes   int64
-		}
-		if err := tx.Model(&AsyncImageTask{}).Select("token_id, COALESCE(SUM(LENGTH(request_cipher)), 0) AS bytes").
-			Where("user_id = ? AND task_id <> ? AND status NOT IN ?", task.UserId, task.TaskId, []string{ImageTaskSucceeded, ImageTaskFailed, ImageTaskExpired, ImageTaskExecutionUnknown}).Group("token_id").Scan(&usage).Error; err != nil {
-			return err
-		}
-		remaining := userLimit - int64(len(cipher))
-		if remaining < 0 || int64(len(cipher)) > tokenLimit {
-			return ErrAsyncQueueFull
-		}
-		for _, row := range usage {
-			remaining -= row.Bytes
-			if row.Bytes < 0 || remaining < 0 || row.TokenID == task.TokenId && row.Bytes > tokenLimit-int64(len(cipher)) {
-				return ErrAsyncQueueFull
-			}
 		}
 		now := time.Now().Unix()
 		result := tx.Model(&AsyncImageTask{}).Where("task_id = ? AND user_id = ? AND token_id = ? AND version = ? AND lease_token = ? AND lease_expires_at > ? AND status = ? AND dispatched_at = 0 AND upstream_task_id = ? AND upstream_succeeded_at = 0 AND image_count = 0 AND result_count = 0", task.TaskId, task.UserId, task.TokenId, task.Version, task.LeaseToken, now, ImageTaskInvoking, "").
@@ -75,6 +45,74 @@ func SaveAsyncImageLocalReferences(ctx context.Context, task *AsyncImageTask, ci
 		task.Version++
 	}
 	return err
+}
+
+// SaveAsyncImageUpscaleFallback atomically replaces a definitively rejected URL
+// submission with the encrypted file and its separate upstream recovery handle.
+func SaveAsyncImageUpscaleFallback(ctx context.Context, task *AsyncImageTask, cipher []byte) error {
+	if task == nil || task.RequestType != "upscale" || task.LeaseToken == "" || task.UpstreamTaskId == "" || task.UpstreamTaskId == task.UpscaleFallbackSubmissionHandle() {
+		return ErrImageConflict
+	}
+	if len(cipher) == 0 || int64(len(cipher)) > 64<<20-65536 {
+		return ErrAsyncQueueFull
+	}
+	var current AsyncImageTask
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := checkAsyncImageRequestGrowth(tx, *task, int64(len(cipher))); err != nil {
+			return err
+		}
+		if err := tx.Where("task_id = ? AND status = ? AND lease_token = ? AND upstream_task_id = ? AND dispatched_at > 0 AND upstream_succeeded_at = 0",
+			task.TaskId, ImageTaskInvoking, task.LeaseToken, task.UpstreamTaskId).Take(&current).Error; err != nil {
+			return err
+		}
+		updates := map[string]any{"request_cipher": cipher, "upstream_task_id": task.UpscaleFallbackSubmissionHandle()}
+		return transitionImageTaskTx(tx, current, updates, "upscale_file_fallback", "Upstream could not use the original image URL. File fallback prepared.", "")
+	})
+	if err != nil {
+		return err
+	}
+	current.RequestCipher = cipher
+	current.UpstreamTaskId = task.UpscaleFallbackSubmissionHandle()
+	current.Version++
+	*task = current
+	return nil
+}
+
+func checkAsyncImageRequestGrowth(tx *gorm.DB, task AsyncImageTask, bytes int64) error {
+	var user User
+	if err := lockForUpdate(tx).Select("id").Where("id = ?", task.UserId).Take(&user).Error; err != nil {
+		return err
+	}
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		var packet int64
+		if err := tx.Raw("SELECT @@max_allowed_packet").Scan(&packet).Error; err != nil {
+			return err
+		}
+		if packet <= 65536 || bytes > packet-65536 {
+			return ErrAsyncQueueFull
+		}
+	}
+	tokenLimit := int64(max(1, common.GetEnvOrDefault("ASYNC_MEDIA_TOKEN_PENDING_BYTES", 128<<20)))
+	userLimit := int64(max(1, common.GetEnvOrDefault("ASYNC_MEDIA_USER_PENDING_BYTES", 512<<20)))
+	remaining := userLimit - bytes
+	if remaining < 0 || bytes > tokenLimit {
+		return ErrAsyncQueueFull
+	}
+	var usage []struct {
+		TokenID int
+		Bytes   int64
+	}
+	if err := tx.Model(&AsyncImageTask{}).Select("token_id, COALESCE(SUM(LENGTH(request_cipher)), 0) AS bytes").
+		Where("user_id = ? AND task_id <> ? AND status NOT IN ?", task.UserId, task.TaskId, []string{ImageTaskSucceeded, ImageTaskFailed, ImageTaskExpired, ImageTaskExecutionUnknown}).Group("token_id").Scan(&usage).Error; err != nil {
+		return err
+	}
+	for _, row := range usage {
+		remaining -= row.Bytes
+		if row.Bytes < 0 || remaining < 0 || row.TokenID == task.TokenId && row.Bytes > tokenLimit-bytes {
+			return ErrAsyncQueueFull
+		}
+	}
+	return nil
 }
 
 func RecordImageUploadAttempt(ctx context.Context, tokenId, limit int) (string, error) {

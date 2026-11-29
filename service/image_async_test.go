@@ -87,6 +87,10 @@ func TestAsyncImageUpscaleRequestValidation(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			require.NoError(t, PrepareAsyncImageUpscale(t.Context(), &request, cfg))
+			assert.Empty(t, request.UpscaleInput)
+			assert.Zero(t, request.UpscaleWidth)
+			assert.Zero(t, request.UpscaleHeight)
 			require.NoError(t, prepareAsyncImageUpscale(t.Context(), &request, cfg, func(_ context.Context, url string, downloadConfig ImageRuntimeConfig) (ImageBytes, error) {
 				assert.Equal(t, publicURL, url)
 				assert.EqualValues(t, tc.pixels, downloadConfig.DownloadMaxPixels)
@@ -4371,6 +4375,45 @@ func TestAsyncImageCustomRuleReplaysUnknownResult(t *testing.T) {
 }
 
 func TestAsyncImageUpscaleDispatchedRecoveryPreservesOriginalJob(t *testing.T) {
+	t.Run("file_fallback_checkpoint_preserves_reservation", func(t *testing.T) {
+		db, task, request, _, _ := asyncImageWorkerFixture(t)
+		asyncImageWorkerQuotaCacheFixture(t, task)
+		task.RequestType, task.Model = AsyncImageKindUpscale, "upscale-lanczos"
+		task.DispatchedAt, task.UpstreamTaskId = time.Now().Unix(), "upscale-provider-receipt"
+		require.NoError(t, db.Model(&task).Updates(map[string]any{"request_type": task.RequestType, "model": task.Model, "dispatched_at": task.DispatchedAt, "upstream_task_id": task.UpstreamTaskId}).Error)
+		require.NoError(t, model.ReserveAsyncImageQuota(t.Context(), task, 100, model.ImageFundingSelection{Source: "wallet"}))
+		original := task
+		request.Kind, request.Model, request.InputFormat = task.RequestType, task.Model, "json"
+		request.Parts = []AsyncImageInputPart{{Type: "image_url", URL: "https://source.example/original.png"}}
+		request.UpscaleFileFallback, request.UpscaleInput = true, asyncImageBytesFixture(t).Data
+		t.Setenv("ASYNC_MEDIA_TOKEN_PENDING_BYTES", "1")
+		require.ErrorIs(t, CheckpointAsyncImageUpscaleFallback(t.Context(), &task, &request), model.ErrAsyncQueueFull)
+		var stored model.AsyncImageTask
+		require.NoError(t, db.Where("task_id = ?", task.TaskId).Take(&stored).Error)
+		assert.Equal(t, original.UpstreamTaskId, stored.UpstreamTaskId)
+		assert.Equal(t, original.RequestCipher, stored.RequestCipher)
+		t.Setenv("ASYNC_MEDIA_TOKEN_PENDING_BYTES", "134217728")
+		require.NoError(t, CheckpointAsyncImageUpscaleFallback(t.Context(), &task, &request))
+		assert.Equal(t, task.UpscaleFallbackSubmissionHandle(), task.UpstreamTaskId)
+		assert.NotEqual(t, task.UpscaleSubmissionHandle(), task.UpstreamTaskId)
+		assert.Equal(t, original.ChannelId, task.ChannelId)
+		assert.Equal(t, original.DispatchedAt, task.DispatchedAt)
+		assert.Equal(t, original.SelectedChannelCipher, task.SelectedChannelCipher)
+		require.Error(t, CheckpointAsyncImageUpscaleFallback(t.Context(), &original, &request))
+		payload, err := DecryptImagePayload(task.RequestCipher, "task:"+task.TaskId)
+		require.NoError(t, err)
+		var saved AsyncImageRequest
+		require.NoError(t, common.Unmarshal(payload, &saved))
+		assert.True(t, saved.UpscaleFileFallback)
+		assert.Equal(t, request.UpscaleInput, saved.UpscaleInput)
+		assert.Equal(t, request.Parts, saved.Parts)
+		bill, err := model.GetAsyncImageReservation(t.Context(), task)
+		require.NoError(t, err)
+		require.NotNil(t, bill)
+		assert.Equal(t, "reserved", bill.Status)
+		assert.Equal(t, 100, bill.ReservedQuota)
+	})
+
 	for _, tc := range []struct {
 		name, action                          string
 		hasReceipt, expired, confirmedFailure bool

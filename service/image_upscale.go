@@ -161,10 +161,42 @@ func parseAsyncImageUpscale(raw []byte, contentType string, cfg ImageRuntimeConf
 	return request, nil
 }
 
-// PrepareAsyncImageUpscale locks the exact input and the target dimensions.
-// Retries always use the same bytes, even for a mutable URL.
+// PrepareAsyncImageUpscale validates an uploaded file and locks its exact target dimensions.
 func PrepareAsyncImageUpscale(ctx context.Context, request *AsyncImageRequest, cfg ImageRuntimeConfig) error {
+	if request.InputFormat != "multipart" {
+		return nil
+	}
 	return prepareAsyncImageUpscale(ctx, request, cfg, DownloadImageReference)
+}
+
+// PrepareAsyncImageUpscaleFallback materializes the URL only after the original
+// upstream operation has definitively failed to fetch it.
+func PrepareAsyncImageUpscaleFallback(ctx context.Context, request *AsyncImageRequest, cfg ImageRuntimeConfig) error {
+	if request.Kind != AsyncImageKindUpscale || request.InputFormat != "json" || request.UpscaleFileFallback || len(request.UpscaleInput) != 0 {
+		return errors.New("invalid upscale URL fallback")
+	}
+	if err := prepareAsyncImageUpscale(ctx, request, cfg, DownloadImageReference); err != nil {
+		return err
+	}
+	request.UpscaleFileFallback = true
+	return nil
+}
+
+// CheckpointAsyncImageUpscaleFallback stores the replacement bytes and handle
+// together before any multipart request can leave the worker.
+func CheckpointAsyncImageUpscaleFallback(ctx context.Context, task *model.AsyncImageTask, request *AsyncImageRequest) error {
+	if task == nil || request == nil || !request.UpscaleFileFallback || len(request.UpscaleInput) == 0 {
+		return model.ErrImageConflict
+	}
+	data, err := common.Marshal(request)
+	if err != nil {
+		return err
+	}
+	cipher, err := EncryptImagePayload(data, "task:"+task.TaskId)
+	if err != nil {
+		return err
+	}
+	return model.SaveAsyncImageUpscaleFallback(ctx, task, cipher)
 }
 
 func prepareAsyncImageUpscale(ctx context.Context, request *AsyncImageRequest, cfg ImageRuntimeConfig, download func(context.Context, string, ImageRuntimeConfig) (ImageBytes, error)) error {

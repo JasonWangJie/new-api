@@ -2091,6 +2091,31 @@ func TestAsyncImageUpscalePublicContract(t *testing.T) {
 	ordinary := send(http.MethodPost, "/v1/images/generations_async", "application/json", owner.Key, "", []byte(`{"model":"upscale-lanczos","prompt":"a landscape"}`))
 	require.GreaterOrEqual(t, ordinary.Code, 400, ordinary.Body.String())
 
+	// This name cannot resolve. The gateway must accept the URL for upstream
+	// processing and leave source bytes and dimensions unset at admission.
+	const remoteSource = "https://upscale-source.invalid/original.png"
+	remoteBody := []byte(`{"model":"upscale-lanczos","image":"` + remoteSource + `","scale":1.4}`)
+	remote := send(http.MethodPost, service.AsyncImageUpscalePath, "application/json", owner.Key, "upscale-remote", remoteBody)
+	require.Equal(t, http.StatusAccepted, remote.Code, remote.Body.String())
+	var remoteResult struct {
+		TaskID string `json:"task_id"`
+	}
+	require.NoError(t, common.Unmarshal(remote.Body.Bytes(), &remoteResult))
+	var remoteTask model.AsyncImageTask
+	require.NoError(t, model.DB.Where("task_id = ?", remoteResult.TaskID).Take(&remoteTask).Error)
+	remotePayload, err := service.DecryptImagePayload(remoteTask.RequestCipher, "task:"+remoteTask.TaskId)
+	require.NoError(t, err)
+	var remoteRequest service.AsyncImageRequest
+	require.NoError(t, common.Unmarshal(remotePayload, &remoteRequest))
+	require.Len(t, remoteRequest.Parts, 1)
+	assert.Equal(t, remoteSource, remoteRequest.Parts[0].URL)
+	assert.Empty(t, remoteRequest.UpscaleInput)
+	assert.Zero(t, remoteRequest.UpscaleWidth)
+	assert.Zero(t, remoteRequest.UpscaleHeight)
+	replayedRemote := send(http.MethodPost, service.AsyncImageUpscalePath, "application/json", owner.Key, "upscale-remote", remoteBody)
+	assert.Equal(t, "true", replayedRemote.Header().Get("X-Idempotency-Replayed"))
+	assert.JSONEq(t, remote.Body.String(), replayedRemote.Body.String())
+
 	created := post(owner.Key, "1.4", "upscale-request")
 	require.Equal(t, http.StatusAccepted, created.Code, created.Body.String())
 	var response struct {

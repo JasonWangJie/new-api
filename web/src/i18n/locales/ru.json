@@ -7153,7 +7153,7 @@
     "The user who made the requests": "Пользователь, отправивший запросы",
     "The user will see the reason and can use these recharge orders in a new application.": "Пользователь увидит причину и сможет снова выбрать эти пополнения.",
     "The vendor no longer exists. Reload the vendor list.": "Поставщик больше не существует. Обновите список поставщиков.",
-    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. If an image URL fails, upload the original image.": "В рабочей области и API поддерживаются коэффициенты от 1,0 до 4,0 с шагом 0,1. Если не удаётся загрузить изображение по ссылке, загрузите исходный файл.",
+    "The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.": "В рабочей области и API поддерживаются коэффициенты от 1,0 до 4,0 с шагом 0,1. Платформа сначала использует URL изображения. Если удалённая загрузка не удаётся, платформа пытается использовать файл в той же задаче. Если задача не может прочитать изображение, загрузите исходный файл.",
     "Theme": "Тема",
     "Theme preset": "Пресет темы",
     "Theme Settings": "Настройки темы",
