@@ -239,6 +239,12 @@ export type ImageTask = {
     error_message?: string
     http_status?: number
     reference_transport_used?: string
+    local_reference_attempts?: {
+      started_at: number
+      finished_at?: number
+      outcome: 'downloading' | 'succeeded' | 'failed'
+      error_message?: string
+    }[]
     retry_decision?: ImageRetryDecision
   }[]
   attempt_history_unavailable?: boolean

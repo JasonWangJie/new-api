@@ -3928,6 +3928,16 @@ func TestRecordAsyncImageUpstreamJobAfterDispatch(t *testing.T) {
 			mutex.Unlock()
 			assert.Empty(t, replacement.UpscaleInput)
 			assert.Equal(t, source, replacement.Parts[0].URL)
+			var current model.AsyncImageTask
+			require.NoError(t, db.Where("task_id = ?", task.TaskId).Take(&current).Error)
+			var history []service.ImageChannelAttempt
+			require.NoError(t, common.UnmarshalJsonStr(current.Attempts, &history))
+			require.Len(t, history, 1)
+			require.Len(t, history[0].LocalReferenceAttempts, preparerCalls)
+			assert.Equal(t, "downloading", history[0].LocalReferenceAttempts[preparerCalls-1].Outcome)
+			if preparerCalls < service.UpscaleLocalReferenceMaxAttempts {
+				return context.DeadlineExceeded
+			}
 			replacement.UpscaleFileFallback = true
 			replacement.UpscaleInput = []byte("fixture original")
 			replacement.UpscaleInputContentType = "image/png"
@@ -3941,11 +3951,23 @@ func TestRecordAsyncImageUpstreamJobAfterDispatch(t *testing.T) {
 		var failure *service.AsyncImageFailure
 		require.ErrorAs(t, err, &failure)
 		assert.Equal(t, http.StatusServiceUnavailable, failure.HTTPStatus)
-		assert.Equal(t, 1, preparerCalls)
+		assert.Equal(t, 3, preparerCalls)
 		require.NoError(t, db.Model(&task).Update("lease_expires_at", now-1).Error)
 		recovered, err := model.ClaimAsyncImageTask(t.Context(), task.TaskId, "upscale-url-replacement-lease", 120)
 		require.NoError(t, err)
 		require.Equal(t, task.UpscaleFallbackSubmissionHandle(), recovered.UpstreamTaskId)
+		var history []service.ImageChannelAttempt
+		require.NoError(t, common.UnmarshalJsonStr(recovered.Attempts, &history))
+		require.Len(t, history, 1)
+		local := history[0].LocalReferenceAttempts
+		require.Len(t, local, 3)
+		assert.Equal(t, "failed", local[0].Outcome)
+		assert.Equal(t, "failed", local[1].Outcome)
+		assert.Equal(t, "image reference download timed out", local[0].ErrorMessage)
+		assert.Equal(t, "succeeded", local[2].Outcome)
+		assert.Positive(t, local[2].FinishedAt)
+		assert.Zero(t, recovered.ReferenceRetryCount)
+		assert.Zero(t, recovered.RetryCount)
 		data, err := service.DecryptImagePayload(recovered.RequestCipher, "task:"+task.TaskId)
 		require.NoError(t, err)
 		var checkpoint service.AsyncImageRequest
@@ -3960,11 +3982,67 @@ func TestRecordAsyncImageUpstreamJobAfterDispatch(t *testing.T) {
 		url, err := executeUpscaleWithURLFallback(t.Context(), &recovered, &checkpoint, info, cfg, nil, prepare)
 		require.NoError(t, err)
 		assert.Equal(t, result, url)
-		assert.Equal(t, 1, preparerCalls)
+		assert.Equal(t, 3, preparerCalls)
 		mutex.Lock()
 		assert.Equal(t, []string{"POST " + upscaleSubmitPath + " " + primaryKey, "POST " + upscaleSubmitPath + " " + fallbackKey, "GET /v1/upscale/submissions/" + fallbackKey, "POST " + upscaleSubmitPath + " " + fallbackKey, "GET /v1/images/tasks/" + upstreamID}, calls)
 		mutex.Unlock()
 	})
+
+	for _, tc := range []struct {
+		name        string
+		initial     []service.ImageLocalReferenceAttempt
+		downloadErr error
+		wantCalls   int
+	}{
+		{name: "permanent_failure", downloadErr: errors.New("invalid image header"), wantCalls: 1},
+		{
+			name: "recovered_interruption_consumes_a_slot",
+			initial: []service.ImageLocalReferenceAttempt{
+				{StartedAt: now - 3, FinishedAt: now - 2, Outcome: "failed", Retryable: true, ErrorMessage: "image reference download timed out"},
+				{StartedAt: now - 1, Outcome: "downloading"},
+			},
+			downloadErr: context.DeadlineExceeded, wantCalls: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := model.AsyncImageTask{
+				TaskId: "asyncimg_upscale-" + tc.name, RequestType: service.AsyncImageKindUpscale, ChannelId: 20,
+				Status: model.ImageTaskInvoking, Version: 1, LeaseToken: "local-reference-lease", LeaseExpiresAt: now + 120, DispatchedAt: now,
+			}
+			task.UpstreamTaskId = task.UpscaleSubmissionHandle()
+			attempts, err := common.Marshal([]service.ImageChannelAttempt{{ChannelId: 20, Dispatched: true, LocalReferenceAttempts: tc.initial}})
+			require.NoError(t, err)
+			task.Attempts = string(attempts)
+			require.NoError(t, db.Create(&task).Error)
+			calls := 0
+			prepare := func() error {
+				calls++
+				return tc.downloadErr
+			}
+			for range 2 {
+				var failure *service.AsyncImageFailure
+				require.ErrorAs(t, prepareUpscaleLocalReference(t.Context(), &task, prepare), &failure)
+				assert.Equal(t, "reference_download_failed", failure.InternalCode)
+				assert.True(t, failure.UpstreamTerminal)
+			}
+			assert.Equal(t, tc.wantCalls, calls)
+			var stored model.AsyncImageTask
+			require.NoError(t, db.Where("task_id = ?", task.TaskId).Take(&stored).Error)
+			var history []service.ImageChannelAttempt
+			require.NoError(t, common.UnmarshalJsonStr(stored.Attempts, &history))
+			require.Len(t, history, 1)
+			require.Len(t, history[0].LocalReferenceAttempts, len(tc.initial)+tc.wantCalls)
+			for _, attempt := range history[0].LocalReferenceAttempts {
+				assert.Equal(t, "failed", attempt.Outcome)
+				assert.Positive(t, attempt.FinishedAt)
+				assert.NotEmpty(t, attempt.ErrorMessage)
+			}
+			decision := service.ImageFailureRetryDecision(stored, &service.AsyncImageFailure{
+				Code: 602, InternalCode: "reference_download_failed", UpstreamTerminal: true,
+			}, service.DefaultImageRuntimeConfig(), map[string]any{"status": model.ImageTaskFailed})
+			assert.Equal(t, "upscale_local_reference_download_failed", decision.Reason)
+		})
+	}
 
 	request := service.AsyncImageRequest{Platform: "openai", Model: "checkpoint-image", Count: 1}
 	completion := service.AsyncImageCompletion{EvaluatedAt: time.Date(2026, time.October, 13, 8, 15, 0, 0, time.UTC), Body: []byte(`{"data":[]}`), Usage: &dto.Usage{}}

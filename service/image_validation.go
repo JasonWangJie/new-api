@@ -50,6 +50,29 @@ func IsImageValidationError(err error) bool {
 	return errors.As(err, &validationError)
 }
 
+type imageReferenceDownloadError struct {
+	message, detail string
+	retryable       bool
+}
+
+func (err *imageReferenceDownloadError) Error() string { return err.message }
+
+// ImageReferenceDownloadFailure gives the worker a safe diagnostic and decides
+// whether another GET can help. The original URL and HTTP client error stay private.
+func ImageReferenceDownloadFailure(err error) (string, bool) {
+	var downloadError *imageReferenceDownloadError
+	if errors.As(err, &downloadError) {
+		if downloadError.detail != "" {
+			return downloadError.detail, downloadError.retryable
+		}
+		return downloadError.message, downloadError.retryable
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "image reference download timed out", true
+	}
+	return SanitizeAsyncImageDiagnostic(err.Error(), asyncImageProviderMessageLimit), false
+}
+
 func ValidateImageBytes(data []byte, declared string, maxBytes, maxPixels int64) (ImageBytes, error) {
 	if len(data) == 0 {
 		return ImageBytes{}, newImageValidationError("empty image")
@@ -235,8 +258,11 @@ func imageReferenceClient(cfg ImageRuntimeConfig, resolver imageReferenceResolve
 			return nil, err
 		}
 		addresses, err := resolver.LookupNetIP(ctx, "ip", host)
-		if err != nil || len(addresses) == 0 {
-			return nil, errors.New("image reference DNS lookup failed")
+		if err != nil {
+			return nil, err
+		}
+		if len(addresses) == 0 {
+			return nil, &net.DNSError{Err: "no addresses", IsNotFound: true}
 		}
 		for _, ip := range addresses {
 			if !ImagePublicIP(ip) {
@@ -310,18 +336,40 @@ func downloadImage(ctx context.Context, raw string, cfg ImageRuntimeConfig, outp
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return ImageBytes{}, errors.New("image reference download failed")
+		failure := &imageReferenceDownloadError{message: "image reference download failed"}
+		var dnsError *net.DNSError
+		var networkError net.Error
+		var operationError *net.OpError
+		switch {
+		case ctx.Err() != nil:
+			failure.detail = "image reference download interrupted"
+		case IsImageValidationError(err):
+			var validationError *imageValidationError
+			errors.As(err, &validationError)
+			failure.detail = validationError.Error()
+		case errors.As(err, &dnsError):
+			failure.detail = "image reference DNS lookup failed"
+			failure.retryable = dnsError.IsTimeout || dnsError.IsTemporary
+		case errors.As(err, &networkError) && networkError.Timeout():
+			failure.detail, failure.retryable = "image reference download timed out", true
+		case errors.As(err, &operationError) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+			failure.detail, failure.retryable = "image reference connection interrupted", true
+		}
+		return ImageBytes{}, failure
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return ImageBytes{}, fmt.Errorf("image reference returned HTTP %d", response.StatusCode)
+		return ImageBytes{}, &imageReferenceDownloadError{
+			message:   fmt.Sprintf("image reference returned HTTP %d", response.StatusCode),
+			retryable: response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError,
+		}
 	}
 	if response.ContentLength > cfg.DownloadMaxBytes {
 		return ImageBytes{}, newImageValidationError("image reference byte limit exceeded")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, cfg.DownloadMaxBytes+1))
 	if err != nil {
-		return ImageBytes{}, errors.New("image reference read failed")
+		return ImageBytes{}, &imageReferenceDownloadError{message: "image reference read failed", retryable: ctx.Err() == nil}
 	}
 	if output {
 		return validateImageOutputBytes(data, response.Header.Get("Content-Type"), cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)

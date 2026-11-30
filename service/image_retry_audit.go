@@ -160,5 +160,9 @@ func ImageFailureRetryDecision(task model.AsyncImageTask, failure *AsyncImageFai
 			decision.Reason = "total_retry_budget_exhausted"
 		}
 	}
+	if status == model.ImageTaskFailed && task.RequestType == AsyncImageKindUpscale && failure.UpstreamTerminal && failure.InternalCode == "reference_download_failed" {
+		decision.Stage, decision.Reason = "prepare", "upscale_local_reference_download_failed"
+		decision.Budget, decision.Used, decision.Limit = "", 0, 0
+	}
 	return decision
 }

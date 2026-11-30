@@ -66,6 +66,13 @@ func SaveAsyncImageUpscaleFallback(ctx context.Context, task *AsyncImageTask, ci
 			return err
 		}
 		updates := map[string]any{"request_cipher": cipher, "upstream_task_id": task.UpscaleFallbackSubmissionHandle()}
+		if task.Attempts != "" && task.Attempts != current.Attempts {
+			if current.Version != task.Version {
+				return ErrImageConflict
+			}
+			updates["attempts"] = task.Attempts
+			current.Attempts = task.Attempts
+		}
 		return transitionImageTaskTx(tx, current, updates, "upscale_file_fallback", "Upstream could not use the original image URL. File fallback prepared.", "")
 	})
 	if err != nil {

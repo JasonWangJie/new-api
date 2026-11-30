@@ -1072,6 +1072,58 @@ export function ImageTaskDetails(props: {
                                   )}
                                 </p>
                               )}
+                              {attempt.local_reference_attempts?.length ? (
+                                <ol className='mt-2 min-w-52 space-y-2 whitespace-normal'>
+                                  {attempt.local_reference_attempts.map(
+                                    (download, index) => (
+                                      <li
+                                        key={download.started_at}
+                                        className='space-y-1 border-t pt-2'
+                                      >
+                                        <div className='flex flex-wrap items-center gap-1.5'>
+                                          <span>
+                                            {t(
+                                              'Local download attempt {{index}}',
+                                              {
+                                                index: index + 1,
+                                              }
+                                            )}
+                                          </span>
+                                          <Badge
+                                            variant={
+                                              download.outcome === 'failed'
+                                                ? 'warning'
+                                                : 'outline'
+                                            }
+                                          >
+                                            {t(
+                                              imageLabel(
+                                                download.outcome ===
+                                                  'downloading'
+                                                  ? 'processing'
+                                                  : download.outcome
+                                              )
+                                            )}
+                                          </Badge>
+                                        </div>
+                                        <p className='text-muted-foreground'>
+                                          {formatTimestampToDate(
+                                            download.started_at
+                                          )}
+                                          {download.finished_at
+                                            ? ` – ${formatTimestampToDate(download.finished_at)}`
+                                            : null}
+                                        </p>
+                                        {download.error_message && (
+                                          <p className='wrap-anywhere'>
+                                            {download.error_message}
+                                          </p>
+                                        )}
+                                      </li>
+                                    )
+                                  )}
+                                </ol>
+                              ) : null}
                             </div>
                           ),
                         },

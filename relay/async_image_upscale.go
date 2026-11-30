@@ -80,10 +80,17 @@ func executeUpscaleWithURLFallback(ctx context.Context, task *model.AsyncImageTa
 	}
 	key := strings.TrimPrefix(handle, "yali:")
 	urlInput := request.InputFormat == "json" && !request.UpscaleFileFallback && len(request.UpscaleInput) == 0
+	resumeFallback := false
+	if urlInput && task.UpstreamTaskId != "" && task.Attempts != "" {
+		var attempts []service.ImageChannelAttempt
+		if common.UnmarshalJsonStr(task.Attempts, &attempts) == nil && len(attempts) > 0 {
+			resumeFallback = len(attempts[len(attempts)-1].LocalReferenceAttempts) > 0
+		}
+	}
 	var response *http.Response
 	var payload upscaleUpstreamResponse
 	submitted := false
-	if current := task.UpstreamTaskId; current != "" {
+	if current := task.UpstreamTaskId; current != "" && !resumeFallback {
 		path := "/v1/images/tasks/" + url.PathEscape(current)
 		if current == handle {
 			path = "/v1/upscale/submissions/" + url.PathEscape(key)
@@ -100,7 +107,7 @@ func executeUpscaleWithURLFallback(ctx context.Context, task *model.AsyncImageTa
 			response = nil
 		}
 	}
-	if response == nil {
+	if response == nil && !resumeFallback {
 		submit, err := buildUpscaleUpstreamRequest(ctx, base.String()+upscaleSubmitPath, info, key, *request, urlInput)
 		if err != nil {
 			return "", err
@@ -117,31 +124,41 @@ func executeUpscaleWithURLFallback(ctx context.Context, task *model.AsyncImageTa
 		}
 		submitted = true
 	}
-	if urlInput && upscaleURLDownloadRefused(task.UpstreamTaskId, handle, info.UpstreamModelName, response.StatusCode, payload, submitted) {
+	if urlInput && (resumeFallback || upscaleURLDownloadRefused(task.UpstreamTaskId, handle, info.UpstreamModelName, response.StatusCode, payload, submitted)) {
 		replacement := *request
 		fallbackConfig := cfg
 		if limit := info.ChannelSetting.ImageMaxReferenceBytes; limit != nil && *limit > 0 {
 			fallbackConfig.DownloadMaxBytes = min(fallbackConfig.DownloadMaxBytes, *limit)
 		}
-		if err := prepareFallback(ctx, &replacement, fallbackConfig); err != nil {
-			if ctx.Err() != nil {
-				return "", service.AsyncImageTransportFailure(ctx.Err(), *task, false, nil)
+		fallbackHandle := task.UpscaleFallbackSubmissionHandle()
+		fallbackKey := strings.TrimPrefix(fallbackHandle, "yali:")
+		var submit *http.Request
+		err := prepareUpscaleLocalReference(ctx, task, func() error {
+			if err := prepareFallback(ctx, &replacement, fallbackConfig); err != nil {
+				return err
 			}
-			return "", &service.AsyncImageFailure{Code: 602, InternalCode: "reference_download_failed", Message: "The original image could not be fetched or validated for upload: " + err.Error(), UpstreamTerminal: true}
-		}
-		handle = task.UpscaleFallbackSubmissionHandle()
-		key = strings.TrimPrefix(handle, "yali:")
-		submit, err := buildUpscaleUpstreamRequest(ctx, base.String()+upscaleSubmitPath, info, key, replacement, false)
+			var err error
+			submit, err = buildUpscaleUpstreamRequest(ctx, base.String()+upscaleSubmitPath, info, fallbackKey, replacement, false)
+			if err != nil {
+				return &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_reference_image", Message: "The original image exceeds the requirements of the selected channel", UpstreamTerminal: true}
+			}
+			return nil
+		})
 		if err != nil {
-			return "", &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_reference_image", Message: "The original image exceeds the requirements of the selected channel", UpstreamTerminal: true}
+			return "", err
 		}
 		if err := service.CheckpointAsyncImageUpscaleFallback(ctx, task, &replacement); err != nil {
 			if errors.Is(err, model.ErrAsyncQueueFull) {
+				// The GET succeeded even though there is no room to stage the bytes.
+				if err := model.TransitionImageTask(ctx, *task, map[string]any{"attempts": task.Attempts}, "upscale_local_download_succeeded", "", ""); err != nil {
+					return "", &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_receipt_unstored", Message: "The local image download history could not be stored"}
+				}
 				return "", &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_reference_image", Message: "The original image exceeds the available fallback upload capacity", UpstreamTerminal: true}
 			}
 			return "", &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_receipt_unstored", Message: "The image upload fallback could not be stored"}
 		}
 		*request = replacement
+		handle = fallbackHandle
 		response, payload, err = doUpscaleUpstreamRequest(&transport, submit, info.ApiKey)
 		if err != nil {
 			return "", service.AsyncImageTransportFailure(err, *task, response != nil, nil)
@@ -149,6 +166,107 @@ func executeUpscaleWithURLFallback(ctx context.Context, task *model.AsyncImageTa
 		submitted = true
 	}
 	return consumeUpscaleUpstreamResponse(ctx, task, info.UpstreamModelName, response, payload, submitted, handle)
+}
+
+func prepareUpscaleLocalReference(ctx context.Context, task *model.AsyncImageTask, prepare func() error) error {
+	// The worker callback writes the dispatch with a newer task version.
+	var current model.AsyncImageTask
+	if err := model.DB.WithContext(ctx).Where("task_id = ? AND lease_token = ? AND status = ? AND upstream_task_id = ?",
+		task.TaskId, task.LeaseToken, model.ImageTaskInvoking, task.UpstreamTaskId).Take(&current).Error; err != nil {
+		return &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_receipt_unstored", Message: "The local image download history could not be loaded"}
+	}
+	*task = current
+	var attempts []service.ImageChannelAttempt
+	if current.Attempts != "" {
+		if err := common.UnmarshalJsonStr(current.Attempts, &attempts); err != nil {
+			return &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_receipt_unstored", Message: "The local image download history could not be loaded"}
+		}
+	}
+	if len(attempts) == 0 {
+		attempts = append(attempts, service.ImageChannelAttempt{
+			AuditVersion: 1, Provider: current.Provider, Protocol: current.ExecutionProtocol, ChannelId: current.ChannelId,
+			StartedAt: current.DispatchedAt, Dispatched: true, TransportUsed: "remote",
+		})
+	}
+	last := &attempts[len(attempts)-1]
+	persist := func(writeCtx context.Context, event string) error {
+		encoded, err := common.Marshal(attempts)
+		if err == nil && event != "" {
+			err = model.TransitionImageTask(writeCtx, *task, map[string]any{"attempts": string(encoded)}, event, "", "")
+			if err == nil {
+				task.Version++
+			}
+		}
+		if err != nil {
+			return &service.AsyncImageFailure{Code: 606, InternalCode: "upstream_receipt_unstored", Message: "The local image download history could not be stored"}
+		}
+		task.Attempts = string(encoded)
+		return nil
+	}
+	failure := &service.AsyncImageFailure{Code: 602, InternalCode: "reference_download_failed", UpstreamTerminal: true}
+	const message = "The original image could not be fetched or validated for upload"
+	failure.Message = message
+	for {
+		count := len(last.LocalReferenceAttempts)
+		if count > 0 {
+			previous := &last.LocalReferenceAttempts[count-1]
+			if previous.Outcome == "downloading" {
+				// A recovered worker consumes the interrupted attempt's reserved slot.
+				previous.Outcome, previous.FinishedAt, previous.Retryable = "failed", time.Now().Unix(), true
+				previous.ErrorMessage = "image reference download interrupted"
+				if err := persist(ctx, "upscale_local_download_failed"); err != nil {
+					return err
+				}
+			}
+			failure.Message = message + ": " + previous.ErrorMessage
+			if !previous.Retryable || count >= service.UpscaleLocalReferenceMaxAttempts {
+				return failure
+			}
+			timer := time.NewTimer(time.Duration(count) * time.Second)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return service.AsyncImageTransportFailure(ctx.Err(), *task, false, nil)
+			}
+		}
+		if ctx.Err() != nil {
+			return service.AsyncImageTransportFailure(ctx.Err(), *task, false, nil)
+		}
+		last.LocalReferenceAttempts = append(last.LocalReferenceAttempts, service.ImageLocalReferenceAttempt{
+			StartedAt: time.Now().Unix(), Outcome: "downloading",
+		})
+		if err := persist(ctx, "upscale_local_download_started"); err != nil {
+			return err
+		}
+
+		err := prepare()
+		attempt := &last.LocalReferenceAttempts[count]
+		attempt.FinishedAt = time.Now().Unix()
+		if err == nil {
+			attempt.Outcome = "succeeded"
+			// Publish success atomically with the encrypted bytes and fallback handle.
+			return persist(ctx, "")
+		}
+		attempt.Outcome = "failed"
+		attempt.ErrorMessage, attempt.Retryable = service.ImageReferenceDownloadFailure(err)
+		if ctx.Err() != nil {
+			attempt.ErrorMessage, attempt.Retryable = "image reference download interrupted", true
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		persistErr := persist(writeCtx, "upscale_local_download_failed")
+		cancel()
+		if persistErr != nil {
+			return persistErr
+		}
+		if ctx.Err() != nil && len(last.LocalReferenceAttempts) < service.UpscaleLocalReferenceMaxAttempts {
+			return service.AsyncImageTransportFailure(ctx.Err(), *task, false, nil)
+		}
+		var invalid *service.AsyncImageFailure
+		if errors.As(err, &invalid) {
+			return invalid
+		}
+	}
 }
 
 func buildUpscaleUpstreamRequest(ctx context.Context, endpoint string, info *relaycommon.RelayInfo, key string, request service.AsyncImageRequest, urlInput bool) (*http.Request, error) {

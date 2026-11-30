@@ -4616,6 +4616,88 @@ test.each([
   }
 )
 
+test('admin attempt history shows each local original-image download outcome', async () => {
+  vi.mocked(getImageTask).mockResolvedValue({
+    ...detail,
+    task: {
+      ...task,
+      request_type: 'upscale',
+      attempt_history: [
+        {
+          channel_name: 'Upscale upstream',
+          started_at: 1789600001,
+          finished_at: 1789600009,
+          reference_mode: 'passthrough_fallback_local',
+          dispatched: true,
+          error_code: 0,
+          local_reference_attempts: [
+            {
+              started_at: 1789600002,
+              finished_at: 1789600003,
+              outcome: 'failed',
+              error_message: 'image reference returned HTTP 503',
+            },
+            {
+              started_at: 1789600004,
+              finished_at: 1789600005,
+              outcome: 'failed',
+              error_message: 'image reference download timed out',
+            },
+            {
+              started_at: 1789600006,
+              finished_at: 1789600007,
+              outcome: 'succeeded',
+            },
+          ],
+        },
+      ],
+    },
+    results: [],
+    events: [
+      {
+        id: 1,
+        event_type: 'upscale_local_download_failed',
+        status: 'invoking',
+        message: '',
+        created_at: 1789600003,
+      },
+      {
+        id: 2,
+        event_type: 'upscale_local_download_succeeded',
+        status: 'invoking',
+        message: '',
+        created_at: 1789600007,
+      },
+    ],
+  })
+  mount(
+    <ImageTaskDetails
+      id={task.id}
+      admin
+      userId={101}
+      canManage={false}
+      onClose={vi.fn()}
+      onManage={vi.fn()}
+    />
+  )
+
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Attempt history (1)' })
+  )
+  const row = within(screen.getByRole('row', { name: /Upscale upstream/ }))
+  const attempts = row.getAllByRole('listitem')
+  expect(attempts).toHaveLength(3)
+  expect(attempts[0]).toHaveTextContent('Local download attempt 1')
+  expect(attempts[0]).toHaveTextContent('image reference returned HTTP 503')
+  expect(attempts[1]).toHaveTextContent('Local download attempt 2')
+  expect(attempts[1]).toHaveTextContent('image reference download timed out')
+  expect(attempts[2]).toHaveTextContent('Local download attempt 3')
+  expect(attempts[2]).toHaveTextContent('Succeeded')
+  expect(screen.getByText('Local original image download failed')).toBeVisible()
+  expect(screen.getByText('Reference media ready')).toBeVisible()
+})
+
 test.each([false, true])(
   'video stage history is translated and keeps routing diagnostics administrator-only (admin=%s)',
   async (admin) => {

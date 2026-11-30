@@ -183,6 +183,8 @@ export const IMAGE_LABELS: Record<string, string> = {
   execution_deadline: 'Execution deadline reached',
   total_retry_budget_exhausted: 'Total retry budget exhausted',
   reference_retry_budget_exhausted: 'Reference retry budget exhausted',
+  upscale_local_reference_download_failed:
+    'Local original image download failed',
   capacity_retry_budget_exhausted: 'Capacity retry budget exhausted',
   transient_retry_budget_exhausted: 'Temporary failure retry budget exhausted',
   storage_retry_budget_exhausted: 'Storage retry budget exhausted',
@@ -305,6 +307,10 @@ export const IMAGE_LABELS: Record<string, string> = {
   resume_requested: 'Resumed',
   channel_selected: 'Channel selected',
   upstream_dispatched: 'Dispatched to upstream',
+  upscale_local_download_started: 'Local original image download started',
+  upscale_local_download_failed: 'Local original image download failed',
+  upscale_local_download_succeeded: 'Reference media ready',
+  upscale_file_fallback: 'Reference media ready',
   invocation_failed: 'Invocation failed',
   storage_confirmed: 'Storage confirmed',
   billing_retry: 'Billing retry',
@@ -347,7 +353,14 @@ export function imageTimelineDotClass(event: {
   }
   if (
     keys.some((key) =>
-      ['succeeded', 'completed', 'settled', 'billing_settled'].includes(key)
+      [
+        'succeeded',
+        'completed',
+        'settled',
+        'billing_settled',
+        'upscale_local_download_succeeded',
+        'upscale_file_fallback',
+      ].includes(key)
     )
   ) {
     return 'bg-success'
@@ -359,6 +372,7 @@ export function imageTimelineDotClass(event: {
         'expired',
         'execution_unknown',
         'invocation_failed',
+        'upscale_local_download_failed',
         'terminated',
         'postprocessing_failed',
         'storage_failed',

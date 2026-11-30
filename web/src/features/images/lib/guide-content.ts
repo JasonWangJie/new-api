@@ -16,17 +16,58 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export const ASYNC_IMAGE_ENDPOINTS = [
-  ['POST', '/v1/images/generations_async', 'JSON / multipart'],
-  ['POST', '/v1/images/edits_async', 'JSON / multipart'],
-  ['POST', '/v1/images/upscales_async', 'JSON / multipart'],
-  ['GET', '/v1/images/upscales_async/{task_id}', 'JSON'],
-  ['POST', '/v1/videos/generations_async', 'JSON / multipart'],
-  ['POST', '/v1/videos/edits_async', 'JSON'],
-  ['POST', '/v1/videos/extensions_async', 'JSON'],
-  ['GET', '/v1/media/tasks_async/{task_id}', 'JSON'],
-  ['GET', '/v1/media/tasks_async/stats', 'JSON'],
+const ASYNC_IMAGE_UPSCALE_ENDPOINTS = [
+  [
+    'POST',
+    '/v1/images/upscales_async',
+    'JSON / multipart',
+    'Submit an image upscale task',
+  ],
+  [
+    'GET',
+    '/v1/images/upscales_async/{task_id}',
+    'JSON',
+    'Check upscale status and get the result link',
+  ],
 ] as const
+
+export const ASYNC_IMAGE_ENDPOINTS = [
+  [
+    'POST',
+    '/v1/images/generations_async',
+    'JSON / multipart',
+    'Generate images from text or supported references',
+  ],
+  [
+    'POST',
+    '/v1/images/edits_async',
+    'JSON / multipart',
+    'Edit an image from a prompt and reference images',
+  ],
+  ...ASYNC_IMAGE_UPSCALE_ENDPOINTS,
+  [
+    'POST',
+    '/v1/videos/generations_async',
+    'JSON / multipart',
+    'Generate video from text, supported references, or first and last frames',
+  ],
+  ['POST', '/v1/videos/edits_async', 'JSON', 'Edit an existing video'],
+  ['POST', '/v1/videos/extensions_async', 'JSON', 'Extend an existing video'],
+  [
+    'GET',
+    '/v1/media/tasks_async/{task_id}',
+    'JSON',
+    'Check tasks and get results for image generation, image editing, or video',
+  ],
+  [
+    'GET',
+    '/v1/media/tasks_async/stats',
+    'JSON',
+    "Get today's combined image and video task statistics",
+  ],
+] as const
+
+export type AsyncImageEndpoint = (typeof ASYNC_IMAGE_ENDPOINTS)[number]
 
 export type MediaGuideExample = {
   code: string
@@ -37,6 +78,7 @@ export type MediaGuideExample = {
 type MediaGuideSection = {
   id: string
   title: string
+  endpoints?: readonly AsyncImageEndpoint[]
   paragraphs: string[]
   parameters?: [string, string][]
   examples: MediaGuideExample[]
@@ -155,12 +197,16 @@ export function asyncImageGuide(
     {
       id: 'upscale',
       title: t('Image upscale'),
+      endpoints: ASYNC_IMAGE_UPSCALE_ENDPOINTS,
       paragraphs: [
         t(
           'Choose an enabled upscale model and send one source image as a public HTTPS URL or a multipart file. Poll the returned query_url with the same API key.'
         ),
         t(
           'The workbench and API accept scales from 1.0 to 4.0 in steps of 0.1. The platform tries the image URL first and attempts to use a file in the same task if the remote download fails. If the task fails to read the image, upload the original file.'
+        ),
+        t(
+          'For temporary errors, the fallback download makes up to three attempts.'
         ),
       ],
       examples: [],

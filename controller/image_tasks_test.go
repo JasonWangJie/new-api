@@ -153,7 +153,15 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Create(&model.Token{Id: 201, UserId: 101, Name: "Studio Key", Key: "token-secret-canary"}).Error)
 			require.NoError(t, db.Create(&model.Token{Id: 202, UserId: 102, Name: "Other user key", Key: "other-token-secret"}).Error)
 			require.NoError(t, db.Create(&model.Channel{Id: 301, Name: "Sunburst upstream", Key: "channel-secret-canary"}).Error)
-			attempts, err := common.Marshal([]service.ImageChannelAttempt{{ChannelId: 301, KeyFingerprint: "fingerprint-canary", KeyIndex: 2, StartedAt: now - 40, FinishedAt: now - 10, Dispatched: true, HTTPStatus: http.StatusBadRequest, ErrorMessage: `{"message":"sanitized provider detail","input":"history-private-prompt"}`, ProviderCode: "invalid_request", ProviderStatus: "INVALID_ARGUMENT", UpstreamRequestID: "provider-request-1"}})
+			attempts, err := common.Marshal([]service.ImageChannelAttempt{{
+				ChannelId: 301, KeyFingerprint: "fingerprint-canary", KeyIndex: 2, StartedAt: now - 40, FinishedAt: now - 10,
+				Dispatched: true, HTTPStatus: http.StatusBadRequest, ErrorMessage: `{"message":"sanitized provider detail","input":"history-private-prompt"}`,
+				ProviderCode: "invalid_request", ProviderStatus: "INVALID_ARGUMENT", UpstreamRequestID: "provider-request-1",
+				LocalReferenceAttempts: []service.ImageLocalReferenceAttempt{
+					{StartedAt: now - 24, FinishedAt: now - 22, Outcome: "failed", ErrorMessage: "image reference timed out at https://private.example/original?signature=local-download-secret"},
+					{StartedAt: now - 21, FinishedAt: now - 18, Outcome: "succeeded"},
+				},
+			}})
 			require.NoError(t, err)
 			task := model.AsyncImageTask{TaskId: "asyncimg_success", UpstreamTaskId: "private-upstream-image", UserId: 101, TokenId: 201, ChannelId: 301, Group: "default", Platform: "openai", Dialect: "bb", RequestType: "image_to_image", Model: "gpt-image-2.5-sunburst", Status: model.ImageTaskSucceeded, BillingStatus: "succeeded", ImageCount: 1, ResultCount: 1, CreatedAt: now - 50, StartedAt: now - 40, FinishedAt: now - 10, Attempts: string(attempts), ReferenceUrls: `["https://example.com/private-reference"]`, RequestedResolution: "2K", ActualSize: "2048x1186"}
 			require.NoError(t, db.Create(&task).Error)
@@ -1040,6 +1048,10 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 						assert.Contains(t, string(history), `"provider_code":"invalid_request"`)
 						assert.Contains(t, string(history), `"provider_status":"INVALID_ARGUMENT"`)
 						assert.Contains(t, string(history), `"upstream_request_id":"provider-request-1"`)
+						assert.Contains(t, string(history), `"local_reference_attempts":[`)
+						assert.Contains(t, string(history), `"outcome":"failed"`)
+						assert.Contains(t, string(history), `"outcome":"succeeded"`)
+						assert.NotContains(t, detailRecorder.Body.String(), "local-download-secret")
 						assert.NotContains(t, string(history), "fingerprint-canary")
 						assert.NotContains(t, detailRecorder.Body.String(), "history-private-prompt", "both readable and legacy serialized history must redact echoed input")
 					} else {

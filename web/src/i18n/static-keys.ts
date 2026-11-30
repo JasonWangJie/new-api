@@ -1258,6 +1258,8 @@ export const STATIC_I18N_KEYS = [
   'Execution deadline reached',
   'Total retry budget exhausted',
   'Reference retry budget exhausted',
+  'Local original image download started',
+  'Local original image download failed',
   'Capacity retry budget exhausted',
   'Temporary failure retry budget exhausted',
   'Storage retry budget exhausted',

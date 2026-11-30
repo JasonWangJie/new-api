@@ -23,7 +23,54 @@ import { StaticDataTable } from '@/components/data-table'
 import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
 
-import { ASYNC_IMAGE_ENDPOINTS, asyncImageGuide } from './lib/guide-content'
+import {
+  ASYNC_IMAGE_ENDPOINTS,
+  asyncImageGuide,
+  type AsyncImageEndpoint,
+} from './lib/guide-content'
+
+function GuideEndpointTable(props: {
+  endpoints: readonly AsyncImageEndpoint[]
+  label: string
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <StaticDataTable
+      data={[...props.endpoints]}
+      tableProps={{ 'aria-label': props.label }}
+      getRowKey={(row) => `${row[0]}:${row[1]}`}
+      columns={[
+        {
+          id: 'method',
+          header: t('Method'),
+          cell: ([method]) => <code>{method}</code>,
+        },
+        {
+          id: 'path',
+          header: t('Endpoint'),
+          cell: ([, path]) => (
+            <code className='text-xs break-all whitespace-normal'>{path}</code>
+          ),
+        },
+        {
+          id: 'protocol',
+          header: t('Protocol'),
+          cell: ([, , protocol]) => (
+            <span className='whitespace-normal'>{protocol}</span>
+          ),
+        },
+        {
+          id: 'purpose',
+          header: t('Purpose'),
+          cell: ([, , , purposeKey]) => (
+            <span className='whitespace-normal'>{t(purposeKey)}</span>
+          ),
+        },
+      ]}
+    />
+  )
+}
 
 export function AsyncImageGuide() {
   const { t } = useTranslation()
@@ -108,28 +155,9 @@ export function AsyncImageGuide() {
                 )}
               </p>
             </header>
-            <StaticDataTable
-              data={[...ASYNC_IMAGE_ENDPOINTS]}
-              getRowKey={(row) => `${row[0]}:${row[1]}`}
-              columns={[
-                {
-                  id: 'method',
-                  header: t('Method'),
-                  cell: (row) => <code>{row[0]}</code>,
-                },
-                {
-                  id: 'path',
-                  header: t('Endpoint'),
-                  cell: (row) => (
-                    <code className='text-xs break-all'>{row[1]}</code>
-                  ),
-                },
-                {
-                  id: 'protocol',
-                  header: t('Protocol'),
-                  cell: (row) => row[2],
-                },
-              ]}
+            <GuideEndpointTable
+              endpoints={ASYNC_IMAGE_ENDPOINTS}
+              label={t('API Endpoints')}
             />
             {sections.map((section) => (
               <section
@@ -140,6 +168,12 @@ export function AsyncImageGuide() {
                 <h2 className='text-xl font-semibold tracking-tight'>
                   {section.title}
                 </h2>
+                {section.endpoints && (
+                  <GuideEndpointTable
+                    endpoints={section.endpoints}
+                    label={section.title}
+                  />
+                )}
                 {section.paragraphs.map((paragraph) => (
                   <p
                     key={paragraph}

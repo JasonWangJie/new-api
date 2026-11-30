@@ -150,6 +150,9 @@ func SanitizeAsyncImageAttempt(attempt ImageChannelAttempt) ImageChannelAttempt 
 	attempt.ProviderCode = SanitizeAsyncImageDiagnostic(attempt.ProviderCode, asyncImageProviderCodeLimit)
 	attempt.ProviderStatus = SanitizeAsyncImageDiagnostic(attempt.ProviderStatus, asyncImageProviderCodeLimit)
 	attempt.UpstreamRequestID = SanitizeAsyncImageDiagnostic(attempt.UpstreamRequestID, asyncImageProviderRequestIDLimit)
+	for i := range attempt.LocalReferenceAttempts {
+		attempt.LocalReferenceAttempts[i].ErrorMessage = SanitizeAsyncImageDiagnostic(attempt.LocalReferenceAttempts[i].ErrorMessage, asyncImageProviderMessageLimit)
+	}
 	return attempt
 }
 

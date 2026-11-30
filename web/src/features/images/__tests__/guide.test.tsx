@@ -40,6 +40,55 @@ afterEach(async () => {
   i18next.removeResourceBundle('zhTW', 'translation')
 })
 
+test('lists a purpose beside every endpoint in the API overview', () => {
+  render(<AsyncImageGuide />)
+
+  const endpoints = within(screen.getByRole('table', { name: 'API Endpoints' }))
+  expect(endpoints.getByRole('columnheader', { name: 'Purpose' })).toBeVisible()
+  const rows = [
+    [
+      'POST',
+      '/v1/images/generations_async',
+      'Generate images from text or supported references',
+    ],
+    [
+      'POST',
+      '/v1/images/edits_async',
+      'Edit an image from a prompt and reference images',
+    ],
+    ['POST', '/v1/images/upscales_async', 'Submit an image upscale task'],
+    [
+      'GET',
+      '/v1/images/upscales_async/{task_id}',
+      'Check upscale status and get the result link',
+    ],
+    [
+      'POST',
+      '/v1/videos/generations_async',
+      'Generate video from text, supported references, or first and last frames',
+    ],
+    ['POST', '/v1/videos/edits_async', 'Edit an existing video'],
+    ['POST', '/v1/videos/extensions_async', 'Extend an existing video'],
+    [
+      'GET',
+      '/v1/media/tasks_async/{task_id}',
+      'Check tasks and get results for image generation, image editing, or video',
+    ],
+    [
+      'GET',
+      '/v1/media/tasks_async/stats',
+      "Get today's combined image and video task statistics",
+    ],
+  ]
+  expect(endpoints.getAllByRole('row')).toHaveLength(rows.length + 1)
+  for (const [method, path, purpose] of rows) {
+    const row = endpoints.getByRole('row', {
+      name: (name) => name.startsWith(`${method} ${path} `),
+    })
+    expect(within(row).getByRole('cell', { name: purpose })).toBeVisible()
+  }
+})
+
 test('shows dedicated upscale endpoints and a navigable guide section', () => {
   render(<AsyncImageGuide />)
 
@@ -53,21 +102,23 @@ test('shows dedicated upscale endpoints and a navigable guide section', () => {
     )
   ).toHaveAttribute('href', '#image-guide-upscale')
   const heading = screen.getByRole('heading', { name: 'Image upscale' })
-  expect(heading.closest('section')).toHaveAttribute(
-    'id',
-    'image-guide-upscale'
-  )
-  expect(heading.closest('section')).toHaveTextContent(
+  const section = heading.closest('section')
+  expect(section).toHaveAttribute('id', 'image-guide-upscale')
+  expect(section).toHaveTextContent(
     'Poll the returned query_url with the same API key.'
   )
+  const endpoints = screen.getByRole('table', {
+    name: 'Image upscale',
+  })
+  expect(endpoints.closest('section')).toBe(section)
   expect(
-    screen.getByRole('row', {
-      name: 'POST /v1/images/upscales_async JSON / multipart',
+    within(endpoints).getByRole('row', {
+      name: 'POST /v1/images/upscales_async JSON / multipart Submit an image upscale task',
     })
   ).toBeVisible()
   expect(
-    screen.getByRole('row', {
-      name: 'GET /v1/images/upscales_async/{task_id} JSON',
+    within(endpoints).getByRole('row', {
+      name: 'GET /v1/images/upscales_async/{task_id} JSON Check upscale status and get the result link',
     })
   ).toBeVisible()
   expect(
@@ -206,6 +257,16 @@ test('Traditional Chinese translates scenarios, output options and polling while
   i18next.addResourceBundle('zhTW', 'translation', zhTW.translation)
   await i18next.changeLanguage('zhTW')
   render(<AsyncImageGuide />)
+  const endpoints = within(
+    screen.getByRole('table', { name: zhTW.translation['API Endpoints'] })
+  )
+  expect(endpoints.getByRole('columnheader', { name: '用途' })).toBeVisible()
+  const upscaleRow = endpoints.getByRole('row', {
+    name: /^POST \/v1\/images\/upscales_async /,
+  })
+  const purpose = zhTW.translation['Submit an image upscale task']
+  expect(purpose).not.toBe('Submit an image upscale task')
+  expect(within(upscaleRow).getByRole('cell', { name: purpose })).toBeVisible()
   expect(
     screen.getByRole('group', {
       name: zhTW.translation['Generate an image from text'],

@@ -286,7 +286,7 @@ func imageTasksToDTO(ctx context.Context, tasks []model.AsyncImageTask, admin, i
 				history := make([]gin.H, 0, len(histories[task.TaskId]))
 				for _, attempt := range histories[task.TaskId] {
 					attempt = service.SanitizeAsyncImageAttempt(attempt)
-					history = append(history, gin.H{
+					item := gin.H{
 						"channel_id":               attempt.ChannelId,
 						"channel_name":             channelNames[attempt.ChannelId],
 						"key_index":                attempt.KeyIndex,
@@ -302,7 +302,11 @@ func imageTasksToDTO(ctx context.Context, tasks []model.AsyncImageTask, admin, i
 						"provider_code":            attempt.ProviderCode,
 						"provider_status":          attempt.ProviderStatus,
 						"upstream_request_id":      attempt.UpstreamRequestID,
-					})
+					}
+					if len(attempt.LocalReferenceAttempts) > 0 {
+						item["local_reference_attempts"] = attempt.LocalReferenceAttempts
+					}
+					history = append(history, item)
 				}
 				data["attempt_history"] = history
 				_, historyAvailable := histories[task.TaskId]

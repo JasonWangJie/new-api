@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, it } from 'vitest'
 
 import type { ImageModel } from '../../types'
-import { ASYNC_IMAGE_ENDPOINTS, asyncImageGuide } from '../guide-content'
+import { asyncImageGuide } from '../guide-content'
 import {
   buildImageRequest,
   extractImageResponse,
@@ -269,7 +269,7 @@ describe('capability-driven image request contracts', () => {
       )
     ).toBeUndefined()
   })
-  it('documents each asynchronous media path with valid provider-free requests', () => {
+  it('provides valid provider-free examples for image generation, video and shared media endpoints', () => {
     const examples = asyncImageGuide('https://gateway.example').flatMap(
       (section) => section.examples.map((example) => example.code)
     )
@@ -287,10 +287,17 @@ describe('capability-driven image request contracts', () => {
       }
     }
     expect(bodies).toHaveLength(7)
-    for (const [, path] of ASYNC_IMAGE_ENDPOINTS) {
-      expect(examples.join('\n')).toContain(
-        path.replace('{task_id}', 'YOUR_TASK_ID')
-      )
+    const commands = examples.join('\n')
+    for (const path of [
+      '/v1/images/generations_async',
+      '/v1/images/edits_async',
+      '/v1/videos/generations_async',
+      '/v1/videos/edits_async',
+      '/v1/videos/extensions_async',
+      '/v1/media/tasks_async/YOUR_TASK_ID',
+      '/v1/media/tasks_async/stats',
+    ]) {
+      expect(commands).toContain(path)
     }
     const image = examples
       .filter((example) => example.startsWith('{'))
@@ -299,7 +306,14 @@ describe('capability-driven image request contracts', () => {
     expect(image).toMatchObject({
       status: 'succeeded',
       storage_status: 'succeeded',
-      data: [{ url: expect.stringContaining('/v1/media/files/') }],
+      data: [
+        {
+          url: expect.stringContaining(
+            'https://gateway.example/v1/media/files/'
+          ),
+        },
+        { url: 'https://images.example.com/i/example.png' },
+      ],
     })
   })
   it('keeps reference-media generation distinct from paired-frame generation', () => {

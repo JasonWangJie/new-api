@@ -1451,37 +1451,48 @@ func RecordImageCircuit(ctx context.Context, scope string, channelId int, succes
 	return imageCircuitRecord.Run(ctx, common.RDB, []string{prefix + ":count", prefix + ":open"}, state, cfg.FailureThreshold, cfg.Cooldown).Err()
 }
 
+const UpscaleLocalReferenceMaxAttempts = 3
+
+type ImageLocalReferenceAttempt struct {
+	StartedAt    int64  `json:"started_at"`
+	FinishedAt   int64  `json:"finished_at,omitempty"`
+	Outcome      string `json:"outcome"`
+	ErrorMessage string `json:"error_message,omitempty"`
+	Retryable    bool   `json:"retryable,omitempty"`
+}
+
 type ImageChannelAttempt struct {
-	Provider                     string              `json:"provider,omitempty"`
-	Protocol                     string              `json:"protocol,omitempty"`
-	UpstreamModel                string              `json:"upstream_model,omitempty"`
-	AuditVersion                 int                 `json:"audit_version,omitempty"`
-	Decision                     *ImageRetryDecision `json:"decision,omitempty"`
-	ChannelId                    int                 `json:"channel_id"`
-	KeyFingerprint               string              `json:"key_fingerprint,omitempty"`
-	CredentialFingerprint        string              `json:"credential_fingerprint,omitempty"`
-	KeyIndex                     int                 `json:"key_index"`
-	StartedAt                    int64               `json:"started_at"`
-	FinishedAt                   int64               `json:"finished_at,omitempty"`
-	Dispatched                   bool                `json:"dispatched"`
-	TimedOut                     bool                `json:"timed_out,omitempty"`
-	DeadlineRetryUntil           int64               `json:"deadline_retry_until,omitempty"`
-	RetryOnTimeout               bool                `json:"retry_on_timeout,omitempty"`
-	RetryReferenceTimeoutLocally bool                `json:"retry_reference_timeout_locally,omitempty"`
-	SynchronousRetryableResponse bool                `json:"synchronous_retryable_response,omitempty"`
-	SubmissionRejected           bool                `json:"submission_rejected,omitempty"`
-	RetrySameChannel             bool                `json:"retry_same_channel,omitempty"`
-	ReferenceMode                string              `json:"reference_mode"`
-	TransportUsed                string              `json:"reference_transport_used,omitempty"`
-	ReferenceFallback            bool                `json:"reference_fallback,omitempty"`
-	Code                         int                 `json:"error_code,omitempty"`
-	HTTPStatus                   int                 `json:"http_status,omitempty"`
-	ErrorMessage                 string              `json:"error_message,omitempty"`
-	ProviderCode                 string              `json:"provider_code,omitempty"`
-	ProviderStatus               string              `json:"provider_status,omitempty"`
-	UpstreamRequestID            string              `json:"upstream_request_id,omitempty"`
-	UpstreamTaskID               string              `json:"upstream_task_id,omitempty"`
-	ReferenceFailure             bool                `json:"upstream_reference_failure,omitempty"`
+	Provider                     string                       `json:"provider,omitempty"`
+	Protocol                     string                       `json:"protocol,omitempty"`
+	UpstreamModel                string                       `json:"upstream_model,omitempty"`
+	AuditVersion                 int                          `json:"audit_version,omitempty"`
+	Decision                     *ImageRetryDecision          `json:"decision,omitempty"`
+	ChannelId                    int                          `json:"channel_id"`
+	KeyFingerprint               string                       `json:"key_fingerprint,omitempty"`
+	CredentialFingerprint        string                       `json:"credential_fingerprint,omitempty"`
+	KeyIndex                     int                          `json:"key_index"`
+	StartedAt                    int64                        `json:"started_at"`
+	FinishedAt                   int64                        `json:"finished_at,omitempty"`
+	Dispatched                   bool                         `json:"dispatched"`
+	TimedOut                     bool                         `json:"timed_out,omitempty"`
+	DeadlineRetryUntil           int64                        `json:"deadline_retry_until,omitempty"`
+	RetryOnTimeout               bool                         `json:"retry_on_timeout,omitempty"`
+	RetryReferenceTimeoutLocally bool                         `json:"retry_reference_timeout_locally,omitempty"`
+	SynchronousRetryableResponse bool                         `json:"synchronous_retryable_response,omitempty"`
+	SubmissionRejected           bool                         `json:"submission_rejected,omitempty"`
+	RetrySameChannel             bool                         `json:"retry_same_channel,omitempty"`
+	ReferenceMode                string                       `json:"reference_mode"`
+	TransportUsed                string                       `json:"reference_transport_used,omitempty"`
+	ReferenceFallback            bool                         `json:"reference_fallback,omitempty"`
+	Code                         int                          `json:"error_code,omitempty"`
+	HTTPStatus                   int                          `json:"http_status,omitempty"`
+	ErrorMessage                 string                       `json:"error_message,omitempty"`
+	ProviderCode                 string                       `json:"provider_code,omitempty"`
+	ProviderStatus               string                       `json:"provider_status,omitempty"`
+	UpstreamRequestID            string                       `json:"upstream_request_id,omitempty"`
+	UpstreamTaskID               string                       `json:"upstream_task_id,omitempty"`
+	ReferenceFailure             bool                         `json:"upstream_reference_failure,omitempty"`
+	LocalReferenceAttempts       []ImageLocalReferenceAttempt `json:"local_reference_attempts,omitempty"`
 }
 
 func isCompletedImageReferenceFetchFailure(attempt ImageChannelAttempt) bool {
