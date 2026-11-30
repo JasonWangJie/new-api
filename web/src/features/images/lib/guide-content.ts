@@ -208,6 +208,9 @@ export function asyncImageGuide(
         t(
           'For temporary errors, the fallback download makes up to three attempts.'
         ),
+        t(
+          'Pricing follows the model’s configured scale or output pixel tier. For a URL, pixel-based pricing may reserve the highest configured charge before settling against the delivered image.'
+        ),
       ],
       examples: [],
     },

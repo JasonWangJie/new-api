@@ -31,6 +31,8 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { ImageSelect } from '@/features/images/components/image-select'
+import { IMAGE_RATIOS } from '@/features/images/lib/image-request'
 import {
   getServerErrorMessage,
   getServerErrorSources,
@@ -53,6 +55,10 @@ type InteractiveChannelTestProps = {
 }
 
 const MAX_PROMPT_LENGTH = 4096
+const IMAGE_TEST_RESOLUTIONS = ['1K', '2K', '4K'].map((value) => ({
+  value,
+  label: value,
+}))
 
 function interactiveTestMessage(
   t: TFunction,
@@ -105,6 +111,8 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
     Partial<Record<InteractiveChannelTestMode, string>>
   >({})
   const [referenceText, setReferenceText] = useState('')
+  const [resolution, setResolution] = useState('1K')
+  const [aspectRatio, setAspectRatio] = useState('16:9')
 
   const options = useQuery({
     queryKey: ['channels', 'interactive-test-models', props.channelId],
@@ -208,9 +216,14 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
       : []
   const submittedPrompt = test.variables?.input.prompt
   const submittedImageUrls = test.variables?.input.image_urls ?? []
+  const submittedResolution = test.variables?.input.resolution
+  const submittedAspectRatio = test.variables?.input.aspect_ratio
   const retry =
     (test.isError || test.isSuccess) &&
     submittedPrompt === prompt.trim() &&
+    (mode !== 'image' ||
+      (resolution === submittedResolution &&
+        aspectRatio === submittedAspectRatio)) &&
     imageUrls.length === submittedImageUrls.length &&
     imageUrls.every((url, index) => url === submittedImageUrls[index])
   const failedResponse: unknown = test.error?.cause
@@ -240,6 +253,9 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
           endpoint_type: endpoint,
           prompt: input,
           ...(imageUrls.length > 0 ? { image_urls: imageUrls } : {}),
+          ...(mode === 'image'
+            ? { resolution, aspect_ratio: aspectRatio }
+            : {}),
         },
         signal: controller.signal,
       },
@@ -252,6 +268,9 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
   }
 
   const result = test.data?.data
+  const outputResolution =
+    result?.image?.requested_resolution || submittedResolution
+  const outputAspectRatio = result?.image?.aspect_ratio || submittedAspectRatio
   const failureTitle = t('Test failed')
   const failureMessage = test.isError
     ? interactiveTestMessage(t, test.error, failureTitle)
@@ -341,11 +360,32 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
           )}
         </div>
         {mode === 'image' && (
-          <ReferenceImageUrlsField
-            value={referenceText}
-            onChange={setReferenceText}
-            disabled={test.isPending}
-          />
+          <>
+            <div className='grid grid-cols-2 gap-3'>
+              <ImageSelect
+                label={t('Resolution')}
+                value={resolution}
+                options={IMAGE_TEST_RESOLUTIONS}
+                onChange={setResolution}
+                disabled={test.isPending}
+              />
+              <ImageSelect
+                label={t('Aspect Ratio')}
+                value={aspectRatio}
+                options={IMAGE_RATIOS.map((value) => ({
+                  value,
+                  label: value === 'auto' ? t('Auto') : value,
+                }))}
+                onChange={setAspectRatio}
+                disabled={test.isPending}
+              />
+            </div>
+            <ReferenceImageUrlsField
+              value={referenceText}
+              onChange={setReferenceText}
+              disabled={test.isPending}
+            />
+          </>
         )}
         <div className='flex justify-end'>
           <Button
@@ -425,16 +465,23 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
             </p>
           )}
           {result.image && (
-            <ResponseImage
-              key={test.submittedAt}
-              node={{
-                type: 'image',
-                raw: '',
-                src: result.image.data_url,
-                alt: t('Generated image'),
-                title: null,
-              }}
-            />
+            <>
+              <p className='mt-2 text-sm font-medium tabular-nums'>
+                {outputResolution && `${outputResolution} → `}
+                {result.image.width}x{result.image.height}{' '}
+                {outputAspectRatio === 'auto' ? t('Auto') : outputAspectRatio}
+              </p>
+              <ResponseImage
+                key={test.submittedAt}
+                node={{
+                  type: 'image',
+                  raw: '',
+                  src: result.image.data_url,
+                  alt: t('Generated image'),
+                  title: null,
+                }}
+              />
+            </>
           )}
         </section>
       )}

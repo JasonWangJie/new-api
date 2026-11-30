@@ -40,6 +40,7 @@ import {
   splitExpressionAtTopLevel,
   unwrapExpressionParens,
 } from './billing-expression/structure'
+import { readUpscalePricing, type UpscalePricingBasis } from './upscale-pricing'
 
 // ---------------------------------------------------------------------------
 // Variable registry
@@ -263,6 +264,7 @@ export type ParsedTier = {
   billingUnit?: 'token' | 'request'
   fixedPrice?: number
   conditionText?: string
+  upscaleBracket?: { basis: UpscalePricingBasis; index: number }
   label: string
   conditions: TierCondition[]
   [field: string]: unknown
@@ -308,6 +310,16 @@ export function parseTiersFromExpr(exprStr: string): ParsedTier[] {
   if (!exprStr) return []
   const compiled = compileBillingExpression(exprStr)
   if (compiled.status !== 'ready') return []
+  const upscale = readUpscalePricing(exprStr)
+  if (upscale && !compiled.requestRules.length) {
+    return upscale.prices.map((price, index) => ({
+      label: upscale.brackets[index].name,
+      conditions: [],
+      billingUnit: 'request',
+      fixedPrice: Number(price),
+      upscaleBracket: { basis: upscale.basis, index },
+    }))
+  }
   const canonical = readTokenTierChain(compiled.ast)
   if (canonical) return canonical.map(mapTokenTier)
   return readTimeTokenPricing(exprStr)?.tiers.map(mapTokenTier) ?? []

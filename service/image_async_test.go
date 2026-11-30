@@ -67,7 +67,7 @@ func TestAsyncImageUpscaleRequestValidation(t *testing.T) {
 		name, model, source, scale, output, wantError string
 		width, height, pixels                         int
 	}{
-		{name: "one", model: "upscale-lanczos", source: publicURL, scale: "1", width: 3, height: 2, pixels: 80_000_000},
+		{name: "one", model: "upscale-lanczos", source: publicURL, scale: "1", width: 3, height: 2, pixels: UpscaleMaxPixels},
 		{name: "fraction_rounded_half_up", model: "upscale-span-48", source: publicURL, scale: "1.50", width: 5, height: 3, pixels: 8_400_000},
 		{name: "maximum", model: "upscale-realesrgan", source: publicURL, scale: "4", width: 12, height: 8, pixels: 8_400_000},
 		{name: "below_minimum", model: "upscale-span-48", source: publicURL, scale: "0.9", wantError: "scale must be a number"},
@@ -107,7 +107,7 @@ func TestAsyncImageUpscaleRequestValidation(t *testing.T) {
 		request := AsyncImageRequest{Kind: AsyncImageKindUpscale, Model: "upscale-lanczos", InputFormat: "multipart", Parts: []AsyncImageInputPart{{Type: "image_url"}}, UpscaleScaleTenths: 40, UpscaleInput: image.Data, UpscaleOutputFormat: "png"}
 		limited := cfg
 		limited.DownloadMaxPixels = 80
-		require.ErrorContains(t, PrepareAsyncImageUpscale(t.Context(), &request, limited), "output dimensions limit")
+		require.NoError(t, PrepareAsyncImageUpscale(t.Context(), &request, limited))
 		request.UpscaleOutputFormat = "jpeg"
 		require.ErrorContains(t, PrepareAsyncImageUpscale(t.Context(), &request, cfg), "transparent source images require png output")
 		request.UpscaleInput = []byte("invalid image")

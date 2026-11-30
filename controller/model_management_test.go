@@ -468,6 +468,31 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 			video, err := model.PreviewModelPricingConversion("opaque-video-route", model.PricingValues{"ModelPrice": 1.0})
 			require.NoError(t, err)
 			assert.Equal(t, "Video pricing must be converted manually.", video.UnsupportedReason)
+
+			t.Run("save_upscale_pricing_modes", func(t *testing.T) {
+				const modelName = "upscale-span-48"
+				snapshot, err := model.GetModelPricingSnapshot([]string{modelName})
+				require.NoError(t, err)
+				require.Len(t, snapshot.Entries, 1)
+				for _, expression := range []string{
+					`param("scale") <= 1 ? tier("1x", fixed(0.01)) : param("scale") <= 2 ? tier("2x", fixed(0.02)) : param("scale") <= 3 ? tier("3x", fixed(0.03)) : tier("4x", fixed(0.04))`,
+					`param("output_pixels") <= 4200000 ? tier("420w", fixed(0.01)) : param("output_pixels") <= 16800000 ? tier("1680w", fixed(0.02)) : param("output_pixels") <= 67200000 ? tier("6720w", fixed(0.03)) : tier("13440w", fixed(0.04))`,
+				} {
+					change := model.ModelPricingChange{ModelName: modelName, ExpectedVersion: snapshot.Entries[0].Version, Pricing: model.PricingValues{
+						"billing_setting.billing_mode": billing_setting.BillingModeTieredExpr,
+						"billing_setting.billing_expr": expression,
+					}}
+					response := modelManagementRequest(t, UpdateModelPricingConfig, http.MethodPatch, "/api/option/model_pricing", gin.H{"changes": []model.ModelPricingChange{change}}, nil)
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					snapshot, err = model.GetModelPricingSnapshot([]string{modelName})
+					require.NoError(t, err)
+					require.Len(t, snapshot.Entries, 1)
+					assert.Equal(t, expression, snapshot.Entries[0].Configured["billing_setting.billing_expr"])
+					live, ok := billing_setting.GetBillingExpr(modelName)
+					require.True(t, ok)
+					assert.Equal(t, expression, live)
+				}
+			})
 		})
 	}
 }

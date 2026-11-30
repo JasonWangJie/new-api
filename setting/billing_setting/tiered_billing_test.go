@@ -20,6 +20,8 @@ param("scale") <= 2 ? tier("2x", fixed(0.02)) :
 param("scale") <= 3 ? tier("3x", fixed(0.03)) :
 tier("4x", fixed(0.04))`
 	require.NoError(t, ValidateImageUpscalePricing(expression))
+	assert.False(t, ImageUpscaleUsesOutputPixels(expression))
+	assert.Zero(t, ImageUpscaleMaxPricePixels(expression))
 	for _, tc := range []struct {
 		scale float64
 		tier  string
@@ -51,6 +53,56 @@ tier("4x", fixed(0.04))`
 	} {
 		assert.Error(t, ValidateImageUpscalePricing(bad))
 	}
+}
+
+func TestImageUpscalePricingUsesOutputPixelBrackets(t *testing.T) {
+	const expression = `param("output_pixels") <= 4200000 ? tier("420w", fixed(0.01)) :
+param("output_pixels") <= 16800000 ? tier("1680w", fixed(0.02)) :
+param("output_pixels") <= 67200000 ? tier("6720w", fixed(0.03)) :
+tier("13440w", fixed(0.04))`
+	require.NoError(t, ValidateImageUpscalePricing(expression))
+	assert.True(t, ImageUpscaleUsesOutputPixels(expression))
+	assert.EqualValues(t, 134_400_000, ImageUpscaleMaxPricePixels(expression))
+	nonmonotonic := strings.Replace(expression, "fixed(0.02)", "fixed(0.08)", 1)
+	assert.EqualValues(t, 16_800_000, ImageUpscaleMaxPricePixels(nonmonotonic))
+	tiedMaximum := strings.Replace(expression, "fixed(0.01)", "fixed(0.04)", 1)
+	assert.EqualValues(t, 4_200_000, ImageUpscaleMaxPricePixels(tiedMaximum))
+	for _, tc := range []struct {
+		pixels int
+		tier   string
+		cost   float64
+	}{
+		{4_200_000, "420w", 10000},
+		{4_200_001, "1680w", 20000},
+		{16_800_000, "1680w", 20000},
+		{16_800_001, "6720w", 30000},
+		{67_200_000, "6720w", 30000},
+		{67_200_001, "13440w", 40000},
+		{134_400_000, "13440w", 40000},
+	} {
+		t.Run(fmt.Sprint(tc.pixels), func(t *testing.T) {
+			body, err := common.Marshal(map[string]int{"output_pixels": tc.pixels, "scale": 1})
+			require.NoError(t, err)
+			cost, trace, err := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Body: body})
+			require.NoError(t, err)
+			assert.Equal(t, tc.tier, trace.MatchedTier)
+			assert.Equal(t, tc.cost, cost)
+			assert.Equal(t, billingexpr.BillingUnitRequest, trace.BillingUnit)
+		})
+	}
+	for _, bad := range []string{
+		strings.Replace(expression, "<= 4200000", "<= 4200001", 1),
+		strings.Replace(expression, "<= 16800000", "< 16800000", 1),
+		strings.Replace(expression, `param("output_pixels")`, `param("scale")`, 1),
+		strings.Replace(expression, `"13440w"`, `"4x"`, 1),
+		strings.Replace(expression, "fixed(0.04)", "fixed(-0.01)", 1),
+	} {
+		assert.False(t, ImageUpscaleUsesOutputPixels(bad))
+		assert.Zero(t, ImageUpscaleMaxPricePixels(bad))
+		assert.Error(t, ValidateImageUpscalePricing(bad))
+	}
+	tooLarge := strings.Replace(expression, "fixed(0.04)", "fixed(1e20)", 1)
+	assert.ErrorContains(t, ValidateImageUpscalePricing(tooLarge), "invalid 13440w image upscale price")
 }
 
 func TestSmokeTestTaskExprValidatesDeclaredUsageVectors(t *testing.T) {

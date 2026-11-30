@@ -71,14 +71,33 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 			request = *info.BillingRequestInput
 		}
 		request.ImageCount = &count
+		pixelPricing := upscale && billing_setting.ImageUpscaleUsesOutputPixels(snapshot.ExprString)
+		if pixelPricing {
+			if _, ok := specifications[0]["output_pixels"]; !ok {
+				return model.AsyncImageBill{}, errors.New("image upscale settlement is missing validated output dimensions")
+			}
+			body, err := common.Marshal(specifications[0])
+			if err != nil {
+				return model.AsyncImageBill{}, err
+			}
+			request.Body = body
+		}
 		params := BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, billingexpr.UsedVarsByHash(snapshot.ExprString, snapshot.ExprHash))
 		result, err := billingexpr.ComputeTieredQuotaWithRequest(snapshot, params, request)
 		if err != nil {
 			return model.AsyncImageBill{}, err
 		}
-		if upscale && (result.BillingUnit != billingexpr.BillingUnitRequest || result.MatchedTier != snapshot.EstimatedTier ||
-			result.ActualQuotaAfterGroup != snapshot.EstimatedQuotaAfterGroup || result.Clamp != nil) {
-			return model.AsyncImageBill{}, errors.New("image upscale settlement does not match its frozen price")
+		if upscale {
+			if result.BillingUnit != billingexpr.BillingUnitRequest || result.Clamp != nil {
+				return model.AsyncImageBill{}, errors.New("invalid image upscale settlement charge")
+			}
+			if pixelPricing {
+				if result.ActualQuotaAfterGroup > snapshot.EstimatedQuotaAfterGroup {
+					return model.AsyncImageBill{}, errors.New("image upscale settlement exceeds its reserved price")
+				}
+			} else if result.MatchedTier != snapshot.EstimatedTier || result.ActualQuotaAfterGroup != snapshot.EstimatedQuotaAfterGroup {
+				return model.AsyncImageBill{}, errors.New("image upscale settlement does not match its frozen price")
+			}
 		}
 		if result.ImageCount != nil && result.BillingUnit == billingexpr.BillingUnitRequest {
 			// Evaluate image-count expressions against each actual specification.
@@ -141,6 +160,9 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 		scale := float64(requestFacts.UpscaleScaleTenths) / 10
 		other.SetPublic("operation", AsyncImageKindUpscale)
 		other.SetPublic("scale", scale)
+		if pixels, ok := specifications[0]["output_pixels"]; ok {
+			other.SetPublic("output_pixels", pixels)
+		}
 		content = fmt.Sprintf("异步图片超分，倍率 %g×", scale)
 	}
 	if c.GetString("async_image_result_source") == "upstream" {
@@ -199,6 +221,9 @@ func ImageBillingSpecifications(request AsyncImageRequest, images []ImageBytes) 
 		specifications[i] = map[string]any{"model": request.Model, "n": request.Count, "resolution": tier, "billing_resolution": tier}
 		if request.Kind == AsyncImageKindUpscale {
 			specifications[i]["scale"] = float64(request.UpscaleScaleTenths) / 10
+			if pixels := ImageUpscaleOutputPixels(image.Width, image.Height); pixels > 0 {
+				specifications[i]["output_pixels"] = pixels
+			}
 		}
 		if image.Width > 0 && image.Height > 0 {
 			specifications[i]["size"] = fmt.Sprintf("%dx%d", image.Width, image.Height)

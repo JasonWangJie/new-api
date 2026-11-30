@@ -468,7 +468,7 @@ func PreviewMediaRouting(ctx context.Context, input MediaRoutingPreviewRequest) 
 					channel = mapped
 				}
 				if _, found := imageCandidates[channel.Id]; !found && policy.AsyncEnabled || synchronous && policy.Id > 0 && !policy.AsyncEnabled {
-					mapped, available, err := imageChannelForResolution(channel, input.Model, resolution)
+					mapped, available, err := ImageChannelForResolution(channel, input.Model, resolution)
 					if err != nil {
 						return preview, err
 					}
@@ -741,7 +741,7 @@ func GetMediaPoolSelectionOptions(ctx context.Context, group, platform, mediaTyp
 			if (len(policies) == 0 || policies[0].AsyncEnabled) && len(channel.GetSetting().ImageResolutionModelMapping[modelName]) > 0 {
 				imageSupported = false
 				for _, resolution := range []string{"1K", "2K", "4K"} {
-					candidate, available, err := imageChannelForResolution(*channel, modelName, resolution)
+					candidate, available, err := ImageChannelForResolution(*channel, modelName, resolution)
 					if err != nil {
 						return options, err
 					}
@@ -1026,7 +1026,7 @@ func imageCandidateChannels(policy model.ImageGroupPolicy, modelName, resolution
 		if policy.AsyncEnabled {
 			var available bool
 			var err error
-			channel, available, err = imageChannelForResolution(channel, modelName, resolution)
+			channel, available, err = ImageChannelForResolution(channel, modelName, resolution)
 			if err != nil {
 				return nil, err
 			}
@@ -1050,9 +1050,9 @@ func imageCandidateChannels(policy model.ImageGroupPolicy, modelName, resolution
 	return eligible, nil
 }
 
-// imageChannelForResolution creates a request-local mapping that is also kept
+// ImageChannelForResolution creates a request-local mapping that is also kept
 // in the frozen channel snapshot after the upstream accepts an image task.
-func imageChannelForResolution(channel model.Channel, modelName, resolution string) (model.Channel, bool, error) {
+func ImageChannelForResolution(channel model.Channel, modelName, resolution string) (model.Channel, bool, error) {
 	rules := channel.GetSetting().ImageResolutionModelMapping[modelName]
 	if len(rules) == 0 {
 		return channel, true, nil

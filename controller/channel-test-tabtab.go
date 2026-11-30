@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"slices"
+	"strconv"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -14,6 +17,30 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+func applyInteractiveTabtabImageDimensions(body []byte, info *relaycommon.RelayInfo, input *channelTestInput) ([]byte, error) {
+	capability := service.TabtabImageCapability(info.UpstreamModelName, info.ChannelOtherSettings.TabtabImageModelProfiles)
+	var fields map[string]common.RawMessage
+	if err := common.Unmarshal(body, &fields); err != nil {
+		return nil, err
+	}
+	if slices.Contains(capability.Parameters, "width") {
+		// The GPT Task API uses the same pixel size as the OpenAI workbench.
+		size, err := service.MapOpenAIImageDimensions(input.Resolution, input.AspectRatio)
+		if err != nil {
+			return nil, err
+		}
+		fields["size"] = common.RawMessage(strconv.Quote(size))
+	} else {
+		if slices.Contains(capability.Parameters, "resolution") {
+			fields["resolution"] = common.RawMessage(strconv.Quote(input.Resolution))
+		}
+		if slices.Contains(capability.Parameters, "aspect_ratio") && input.AspectRatio != "auto" {
+			fields["aspect_ratio"] = common.RawMessage(strconv.Quote(input.AspectRatio))
+		}
+	}
+	return common.Marshal(fields)
+}
 
 const (
 	channelTestImagePendingCode           types.ErrorCode = "channel_test_upstream_image_pending"
@@ -76,7 +103,7 @@ func runInteractiveTabtabImageTest(c *gin.Context, info *relaycommon.RelayInfo, 
 			if err != nil {
 				return nil, types.NewError(err, channelTestImagePreviewFailedCode)
 			}
-			preview, err := channelTestImagePreview(images[0])
+			preview, err := channelTestImagePreview(images[0], input)
 			if err != nil {
 				return nil, types.NewError(err, channelTestImagePreviewFailedCode)
 			}

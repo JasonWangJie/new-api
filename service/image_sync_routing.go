@@ -99,7 +99,7 @@ func selectSyncImageChannel(c *gin.Context, modelName string, selected *model.Ch
 		// Resolution mappings also apply when this group's async service is off.
 		if !policy.AsyncEnabled {
 			var available bool
-			channel, available, err = imageChannelForResolution(channel, modelName, resolution)
+			channel, available, err = ImageChannelForResolution(channel, modelName, resolution)
 			if err != nil {
 				return nil, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 			}

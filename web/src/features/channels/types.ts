@@ -285,6 +285,8 @@ export interface InteractiveChannelTestRequest {
   prompt: string
   endpoint_type: string
   image_urls?: string[]
+  resolution?: string
+  aspect_ratio?: string
 }
 
 export interface InteractiveChannelTestResult {
@@ -292,7 +294,13 @@ export interface InteractiveChannelTestResult {
   mode: InteractiveChannelTestMode
   endpoint_type: string
   text?: string
-  image?: { data_url: string; width: number; height: number }
+  image?: {
+    data_url: string
+    width: number
+    height: number
+    requested_resolution?: string
+    aspect_ratio?: string
+  }
 }
 
 export interface ChannelBalanceResponse {

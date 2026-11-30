@@ -20,7 +20,7 @@ import (
 const (
 	AsyncImageUpscalePath = "/v1/images/upscales_async"
 	AsyncImageKindUpscale = "upscale"
-	UpscaleMaxPixels      = 134_400_000
+	UpscaleMaxPixels      = common.ImageUpscaleMaxOutputPixels
 	UpscaleMaxEdge        = 16_384
 )
 
@@ -40,11 +40,30 @@ func ImageUpscaleChannelSupportsInput(channel model.Channel, request AsyncImageR
 }
 
 func ImageUpscaleModelSupportsInput(name string, width, height int) bool {
-	edge, pixels := UpscaleMaxEdge, int64(UpscaleMaxPixels)
+	edge := UpscaleMaxEdge
 	if name != "upscale-lanczos" {
-		edge, pixels = 4096, 8_400_000
+		edge = 4096
 	}
-	return width > 0 && height > 0 && max(width, height) <= edge && int64(width)*int64(height) <= pixels
+	return width > 0 && height > 0 && max(width, height) <= edge && int64(width)*int64(height) <= imageUpscaleInputPixelLimit(name)
+}
+
+func imageUpscaleInputPixelLimit(name string) int64 {
+	if name == "upscale-lanczos" {
+		return UpscaleMaxPixels
+	}
+	return 8_400_000
+}
+
+// ImageUpscaleOutputPixels returns zero for dimensions outside the upstream contract.
+func ImageUpscaleOutputPixels(width, height int) int64 {
+	if min(width, height) <= 0 || max(width, height) > UpscaleMaxEdge {
+		return 0
+	}
+	pixels := int64(width) * int64(height)
+	if pixels > UpscaleMaxPixels {
+		return 0
+	}
+	return pixels
 }
 
 func AsyncImageUpscaleRequestHash(request AsyncImageRequest) string {
@@ -206,12 +225,8 @@ func prepareAsyncImageUpscale(ctx context.Context, request *AsyncImageRequest, c
 	if len(request.Parts) != 1 || request.UpscaleScaleTenths < 10 || request.UpscaleScaleTenths > 40 {
 		return errors.New("invalid image upscale input")
 	}
-	inputPixels := int64(UpscaleMaxPixels)
-	if request.Model != "upscale-lanczos" {
-		inputPixels = 8_400_000
-	}
 	inputConfig := cfg
-	inputConfig.DownloadMaxPixels = min(inputConfig.DownloadMaxPixels, inputPixels)
+	inputConfig.DownloadMaxPixels = imageUpscaleInputPixelLimit(request.Model)
 	inputConfig.DownloadMaxBytes = min(inputConfig.DownloadMaxBytes, inputConfig.SingleUploadBytes, 64<<20)
 	var original ImageBytes
 	var err error
@@ -231,7 +246,7 @@ func prepareAsyncImageUpscale(ctx context.Context, request *AsyncImageRequest, c
 	}
 	width := (int64(original.Width)*int64(request.UpscaleScaleTenths) + 5) / 10
 	height := (int64(original.Height)*int64(request.UpscaleScaleTenths) + 5) / 10
-	if max(width, height) > UpscaleMaxEdge || width*height > min(cfg.DownloadMaxPixels, UpscaleMaxPixels) {
+	if ImageUpscaleOutputPixels(int(width), int(height)) == 0 {
 		return errors.New("scaled image exceeds the output dimensions limit")
 	}
 	if request.UpscaleOutputFormat == "jpeg" && original.ContentType != "image/jpeg" {

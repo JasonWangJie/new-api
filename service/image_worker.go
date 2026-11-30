@@ -1586,12 +1586,16 @@ func UploadAsyncImageTask(ctx context.Context, task *model.AsyncImageTask, cfg I
 		return model.ErrImageConflict
 	}
 	results := make([]model.AsyncImageResult, len(staging))
+	downloadMaxPixels := cfg.DownloadMaxPixels
+	if task.RequestType == AsyncImageKindUpscale {
+		downloadMaxPixels = UpscaleMaxPixels
+	}
 	for i, metadata := range staging {
 		var saved model.AsyncImageStagingObject
 		if err := model.DB.WithContext(ctx).Where("id = ? AND task_id = ?", metadata.Id, task.TaskId).Take(&saved).Error; err != nil {
 			return err
 		}
-		image, err := validatedImageOutputs.validateStaged(saved, cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
+		image, err := validatedImageOutputs.validateStaged(saved, cfg.DownloadMaxBytes, downloadMaxPixels)
 		if err != nil {
 			return err
 		}

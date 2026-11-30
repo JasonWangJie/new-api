@@ -5,39 +5,78 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 )
 
-// The model pricing editor stores the four USD amounts as a fixed-price
-// expression. Match that shape so bracket boundaries stay the same for all
-// channels, regardless of vendor pricing or configuration.
-var imageUpscalePricePattern = regexp.MustCompile(
-	"^\\s*" + imageUpscaleTierPattern(1) + imageUpscaleTierPattern(2) + imageUpscaleTierPattern(3) + imageUpscaleTierPattern(4) + "\\s*$",
+var (
+	imageUpscaleScaleTiers       = [4]string{"1x", "2x", "3x", "4x"}
+	imageUpscaleOutputPixelTiers = [4]string{"420w", "1680w", "6720w", "13440w"}
+	imageUpscaleOutputPixelCaps  = [4]int64{4_200_000, 16_800_000, 67_200_000, common.ImageUpscaleMaxOutputPixels}
+	imageUpscaleScalePattern     = imageUpscalePricingPattern("scale", [4]int64{1, 2, 3, 4}, imageUpscaleScaleTiers)
+	imageUpscaleOutputPattern    = imageUpscalePricingPattern("output_pixels", imageUpscaleOutputPixelCaps, imageUpscaleOutputPixelTiers)
 )
 
-func imageUpscaleTierPattern(scale int) string {
-	name := strconv.Itoa(scale)
-	tier := "tier\\(\\s*\"" + name + "x\"\\s*,\\s*fixed\\(\\s*([0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\s*\\)\\s*\\)"
-	if scale == 4 {
-		return tier
+// These canonical expressions give every channel the same price brackets.
+func imageUpscalePricingPattern(parameter string, caps [4]int64, tiers [4]string) *regexp.Regexp {
+	var pattern strings.Builder
+	pattern.WriteString(`^\s*`)
+	for index, tier := range tiers {
+		if index < len(tiers)-1 {
+			fmt.Fprintf(&pattern, `param\(\s*"%s"\s*\)\s*<=\s*%d\s*\?\s*`, parameter, caps[index])
+		}
+		fmt.Fprintf(&pattern, `tier\(\s*"%s"\s*,\s*fixed\(\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\s*\)\s*\)`, tier)
+		if index < len(tiers)-1 {
+			pattern.WriteString(`\s*:\s*`)
+		}
 	}
-	return "param\\(\\s*\"scale\"\\s*\\)\\s*<=\\s*" + name + "\\s*\\?\\s*" + tier + "\\s*:\\s*"
+	pattern.WriteString(`\s*$`)
+	return regexp.MustCompile(pattern.String())
+}
+
+// ImageUpscaleUsesOutputPixels identifies the configured output-pixel pricing shape.
+func ImageUpscaleUsesOutputPixels(expression string) bool {
+	return imageUpscaleOutputPattern.MatchString(expression)
+}
+
+// ImageUpscaleMaxPricePixels returns the first highest-priced bracket's upper bound.
+// It allows a reservation when the source image dimensions are unknown.
+func ImageUpscaleMaxPricePixels(expression string) int64 {
+	prices := imageUpscaleOutputPattern.FindStringSubmatch(expression)
+	if prices == nil {
+		return 0
+	}
+	var highestBracket int
+	highestPrice := -1.0
+	for index, amount := range prices[1:] {
+		price, err := strconv.ParseFloat(amount, 64)
+		if err != nil {
+			return 0
+		}
+		if price > highestPrice {
+			highestPrice, highestBracket = price, index
+		}
+	}
+	return imageUpscaleOutputPixelCaps[highestBracket]
 }
 
 func ValidateImageUpscalePricing(expression string) error {
-	prices := imageUpscalePricePattern.FindStringSubmatch(expression)
+	tiers, prices := imageUpscaleScaleTiers, imageUpscaleScalePattern.FindStringSubmatch(expression)
 	if prices == nil {
-		return errors.New("image upscale pricing requires four fixed prices for the 1x, 2x, 3x and 4x brackets")
+		tiers, prices = imageUpscaleOutputPixelTiers, imageUpscaleOutputPattern.FindStringSubmatch(expression)
+	}
+	if prices == nil {
+		return errors.New("image upscale pricing requires four fixed prices for either the scale or output pixel brackets")
 	}
 	for index, amount := range prices[1:] {
 		price, err := strconv.ParseFloat(amount, 64)
 		if err != nil {
-			return fmt.Errorf("invalid %dx image upscale price", index+1)
+			return fmt.Errorf("invalid %s image upscale price", tiers[index])
 		}
 		if _, err := common.QuotaRoundStrict(price * common.QuotaPerUnit); err != nil {
-			return fmt.Errorf("invalid %dx image upscale price: %w", index+1, err)
+			return fmt.Errorf("invalid %s image upscale price: %w", tiers[index], err)
 		}
 	}
 	_, err := billingexpr.CompileFromCache(expression)

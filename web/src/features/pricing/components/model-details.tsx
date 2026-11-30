@@ -99,6 +99,7 @@ import {
   taskUsageUnitLabel,
   taskPricingConditions,
 } from '../lib/task-price-display'
+import { formatUpscalePricingBracket } from '../lib/upscale-pricing'
 import type {
   ModelCapability,
   PriceType,
@@ -1271,6 +1272,14 @@ function ProviderGroupPricingSection(
                                       ? 'Other cases'
                                       : 'All requests'
                                   )
+                                )
+                              }
+                              if (tier.upscaleBracket) {
+                                return formatUpscalePricingBracket(
+                                  tier.upscaleBracket.basis,
+                                  tier.upscaleBracket.index,
+                                  t,
+                                  i18n.language
                                 )
                               }
                               if (tier.conditionText) {

@@ -47,6 +47,8 @@ type channelTestInput struct {
 	Mode         string                `json:"mode"`
 	Prompt       string                `json:"prompt"`
 	ImageURLs    []string              `json:"image_urls,omitempty"`
+	Resolution   string                `json:"resolution,omitempty"`
+	AspectRatio  string                `json:"aspect_ratio,omitempty"`
 	EndpointType constant.EndpointType `json:"endpoint_type"`
 	Stream       bool                  `json:"stream"`
 	requestID    string
@@ -68,9 +70,11 @@ type channelTestOutput struct {
 }
 
 type channelTestImage struct {
-	DataURL string `json:"data_url"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
+	DataURL             string `json:"data_url"`
+	Width               int    `json:"width"`
+	Height              int    `json:"height"`
+	RequestedResolution string `json:"requested_resolution,omitempty"`
+	AspectRatio         string `json:"aspect_ratio,omitempty"`
 }
 
 // Interactive modes use the selected channel's protocol capabilities and model mapping.
@@ -217,6 +221,24 @@ func RunInteractiveChannelTest(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Select a model and a supported test mode"})
 		return
 	}
+	if input.Mode == channelTestModeImage {
+		input.Resolution = strings.ToUpper(strings.TrimSpace(input.Resolution))
+		if input.Resolution == "" {
+			input.Resolution = "1K"
+		}
+		input.AspectRatio = strings.ToLower(strings.TrimSpace(input.AspectRatio))
+		if input.AspectRatio == "" {
+			input.AspectRatio = "16:9"
+		}
+		if !slices.Contains([]string{"1K", "2K", "4K"}, input.Resolution) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Image test resolution must be 1K, 2K or 4K"})
+			return
+		}
+		if _, err := service.MapOpenAIImageDimensions(input.Resolution, input.AspectRatio); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Unsupported image test aspect ratio"})
+			return
+		}
+	}
 	if utf8.RuneCountInString(input.Prompt) > channelTestPromptLimit {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Test prompt exceeds 4096 characters"})
 		return
@@ -256,6 +278,18 @@ func RunInteractiveChannelTest(c *gin.Context) {
 	if !slices.ContainsFunc(channel.GetModels(), func(name string) bool { return strings.TrimSpace(name) == input.Model }) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Model is not configured on this channel"})
 		return
+	}
+	if input.Mode == channelTestModeImage {
+		mapped, available, err := service.ImageChannelForResolution(*channel, input.Model, input.Resolution)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if !available {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "The selected channel model does not support this image resolution"})
+			return
+		}
+		channel = &mapped
 	}
 	if len(input.ImageURLs) > 0 {
 		limit := min(service.DefaultImageRuntimeConfig().MaxReferences, channel.GetImageMaxReferenceImages())
@@ -362,12 +396,53 @@ func applyInteractiveChannelTestPrompt(request dto.Request, input *channelTestIn
 	case *dto.GeminiChatRequest:
 		request.Contents[0].Parts[0].Text = input.Prompt
 		if input.Mode == channelTestModeImage {
-			request.GenerationConfig = dto.GeminiChatGenerationConfig{ResponseModalities: []string{"TEXT", "IMAGE"}}
+			config := map[string]string{"imageSize": input.Resolution}
+			if input.AspectRatio != "auto" {
+				config["aspectRatio"] = input.AspectRatio
+			}
+			imageConfig, err := common.Marshal(config)
+			if err != nil {
+				return err
+			}
+			request.GenerationConfig = dto.GeminiChatGenerationConfig{ResponseModalities: []string{"TEXT", "IMAGE"}, ImageConfig: imageConfig}
 		}
 	case *dto.ImageRequest:
 		request.Prompt = input.Prompt
 	default:
 		return errors.New("Unsupported channel test request")
+	}
+	return nil
+}
+
+func applyInteractiveChannelImageDimensions(request *dto.ImageRequest, info *relaycommon.RelayInfo, input *channelTestInput) error {
+	size, err := service.MapOpenAIImageDimensions(input.Resolution, input.AspectRatio)
+	if err != nil {
+		return err
+	}
+	request.Size = size
+	switch info.ChannelType {
+	case constant.ChannelTypeTabTab:
+		// Native Task API dimensions are projected after the OpenAI adaptor.
+		request.Size = ""
+	case constant.ChannelTypeXai:
+		request.Size = ""
+		request.Extra = map[string]common.RawMessage{
+			"resolution":   common.RawMessage(strconv.Quote(input.Resolution)),
+			"aspect_ratio": common.RawMessage(strconv.Quote(input.AspectRatio)),
+		}
+	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi:
+		// Imagen accepts a ratio and the precision tier through its existing
+		// image adaptor's quality mapping.
+		if strings.HasPrefix(strings.ToLower(info.UpstreamModelName), "imagen") {
+			if input.Resolution == "4K" {
+				return errors.New("Imagen image tests support only 1K or 2K resolution")
+			}
+			request.Size = input.AspectRatio
+			request.Quality = input.Resolution
+			if input.AspectRatio == "auto" {
+				request.Size = ""
+			}
+		}
 	}
 	return nil
 }
@@ -586,7 +661,7 @@ func readInteractiveChannelTestOutput(c *gin.Context, body []byte, input *channe
 		if err != nil {
 			return nil, err
 		}
-		output.Image, err = channelTestImagePreview(image)
+		output.Image, err = channelTestImagePreview(image, input)
 		if err != nil {
 			return nil, err
 		}
@@ -627,11 +702,11 @@ func readInteractiveChannelTestOutput(c *gin.Context, body []byte, input *channe
 	return output, nil
 }
 
-func channelTestImagePreview(image service.ImageBytes) (*channelTestImage, error) {
+func channelTestImagePreview(image service.ImageBytes, input *channelTestInput) (*channelTestImage, error) {
 	if image.ContentType == "image/svg+xml" {
 		return nil, errors.New("The upstream returned SVG. The test preview requires a raster image")
 	}
-	return &channelTestImage{DataURL: image.DataURL(), Width: image.Width, Height: image.Height}, nil
+	return &channelTestImage{DataURL: image.DataURL(), Width: image.Width, Height: image.Height, RequestedResolution: input.Resolution, AspectRatio: input.AspectRatio}, nil
 }
 
 func appendChannelTestAnswer(answer *strings.Builder, response gjson.Result, endpoint constant.EndpointType) {

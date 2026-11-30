@@ -243,9 +243,6 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		if err := applyInteractiveChannelTestPrompt(request, interactive); err != nil {
 			return testResult{context: c, localErr: err}
 		}
-		if imageRequest, ok := request.(*dto.ImageRequest); ok && channel.Type == constant.ChannelTypeTabTab {
-			imageRequest.Size = ""
-		}
 	}
 
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
@@ -294,6 +291,13 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	testModel = info.UpstreamModelName
 	// 更新请求中的模型名称
 	request.SetModelName(testModel)
+	if interactive != nil && interactive.Mode == channelTestModeImage {
+		if imageRequest, ok := request.(*dto.ImageRequest); ok {
+			if err := applyInteractiveChannelImageDimensions(imageRequest, info, interactive); err != nil {
+				return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed)}
+			}
+		}
+	}
 	if interactive != nil && relayFormat == types.RelayFormatGemini {
 		info.RequestURLPath = strings.Replace(info.RequestURLPath, "{model}", url.PathEscape(testModel), 1)
 		if isStream {
@@ -442,6 +446,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			context:     c,
 			localErr:    err,
 			newAPIError: types.NewError(err, types.ErrorCodeJsonMarshalFailed),
+		}
+	}
+	if interactive != nil && interactive.Mode == channelTestModeImage && channel.Type == constant.ChannelTypeTabTab {
+		jsonData, err = applyInteractiveTabtabImageDimensions(jsonData, info, interactive)
+		if err != nil {
+			return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed)}
 		}
 	}
 

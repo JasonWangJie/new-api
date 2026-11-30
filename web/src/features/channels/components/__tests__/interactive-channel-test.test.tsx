@@ -128,6 +128,12 @@ it('opens interactive chat from the channel test dialog and keeps batch testing 
   expect(
     within(dialog).queryByRole('textbox', { name: 'Reference image URLs' })
   ).not.toBeInTheDocument()
+  expect(
+    within(dialog).queryByRole('combobox', { name: 'Resolution' })
+  ).not.toBeInTheDocument()
+  expect(
+    within(dialog).queryByRole('combobox', { name: 'Aspect Ratio' })
+  ).not.toBeInTheDocument()
   await user.clear(prompt)
   await user.type(prompt, 'Say hello')
   await user.click(within(dialog).getByRole('button', { name: 'Start test' }))
@@ -189,7 +195,7 @@ it.each([
           model: 'image-model',
           mode: 'image',
           endpoint_type: 'image-generation',
-          image: { data_url: src, width: 1, height: 1 },
+          image: { data_url: src, width: 1280, height: 720 },
         },
       },
     })
@@ -197,6 +203,12 @@ it.each([
 
     const prompt = await screen.findByRole('textbox', { name: 'Image prompt' })
     expect(prompt).not.toHaveValue('')
+    expect(
+      screen.getByRole('combobox', { name: 'Resolution' })
+    ).toHaveTextContent('1K')
+    expect(
+      screen.getByRole('combobox', { name: 'Aspect Ratio' })
+    ).toHaveTextContent('16:9')
     fireEvent.change(prompt, { target: { value: 'A red boat' } })
     const referenceInput = screen.getByRole('textbox', {
       name: 'Reference image URLs',
@@ -207,6 +219,7 @@ it.each([
     expect(
       await screen.findByRole('img', { name: 'Generated image' })
     ).toHaveAttribute('src', src)
+    expect(screen.getByText('1K → 1280x720 16:9')).toBeVisible()
     expect(post).toHaveBeenCalledWith(
       '/api/channel/test/42',
       {
@@ -214,12 +227,88 @@ it.each([
         mode: 'image',
         endpoint_type: 'image-generation',
         prompt: 'A red boat',
+        resolution: '1K',
+        aspect_ratio: '16:9',
         ...references,
       },
       expect.any(Object)
     )
   }
 )
+
+it('submits selected image dimensions and keeps the generated image specification tied to the completed test', async () => {
+  const user = userEvent.setup()
+  const src = 'data:image/png;base64,iVBORw0KGgo='
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { models: [imageModel] } },
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          model: 'image-model',
+          mode: 'image',
+          endpoint_type: 'image-generation',
+          image: {
+            data_url: src,
+            width: 3584,
+            height: 4800,
+            requested_resolution: '4K',
+            aspect_ratio: '3:4',
+          },
+        },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          model: 'image-model',
+          mode: 'image',
+          endpoint_type: 'image-generation',
+          image: {
+            data_url: src,
+            width: 2048,
+            height: 2048,
+            requested_resolution: '2K',
+            aspect_ratio: '1:1',
+          },
+        },
+      },
+    })
+  renderTestPanel()
+
+  await user.click(await screen.findByRole('combobox', { name: 'Resolution' }))
+  await user.click(screen.getByRole('option', { name: '4K' }))
+  await user.click(screen.getByRole('combobox', { name: 'Aspect Ratio' }))
+  await user.click(screen.getByRole('option', { name: '3:4' }))
+  await user.click(screen.getByRole('button', { name: 'Start test' }))
+
+  expect(await screen.findByText('4K → 3584x4800 3:4')).toBeVisible()
+  expect(post).toHaveBeenNthCalledWith(
+    1,
+    '/api/channel/test/42',
+    expect.objectContaining({ resolution: '4K', aspect_ratio: '3:4' }),
+    expect.any(Object)
+  )
+
+  await user.click(screen.getByRole('combobox', { name: 'Resolution' }))
+  await user.click(screen.getByRole('option', { name: '2K' }))
+  await user.click(screen.getByRole('combobox', { name: 'Aspect Ratio' }))
+  await user.click(screen.getByRole('option', { name: '1:1' }))
+  expect(screen.getByText('4K → 3584x4800 3:4')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Start test' }))
+
+  expect(await screen.findByText('2K → 2048x2048 1:1')).toBeVisible()
+  expect(post).toHaveBeenNthCalledWith(
+    2,
+    '/api/channel/test/42',
+    expect.objectContaining({ resolution: '2K', aspect_ratio: '1:1' }),
+    expect.any(Object)
+  )
+})
 
 it('prevents oversized prompts and allows a deliberate retry after upstream failure', async () => {
   const user = userEvent.setup()

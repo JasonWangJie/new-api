@@ -54,6 +54,9 @@ func IsOpenAIResponseOnlyModel(modelName string) bool {
 	return false
 }
 
+// ImageUpscaleMaxOutputPixels is the ceiling for the supported upscale models.
+const ImageUpscaleMaxOutputPixels = 134_400_000
+
 var imageUpscaleModels = [...]string{"upscale-lanczos", "upscale-span-48", "upscale-realesrgan"}
 
 func ImageUpscaleModels() []string {

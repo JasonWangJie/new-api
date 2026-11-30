@@ -289,6 +289,7 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 		expectedErrorCode               types.ErrorCode
 		imageURLs                       []string
 		referencePath                   string
+		resolution, ratio, size         string
 	}{
 		{
 			name: "chat", model: "unpriced-interactive-model", channelType: constant.ChannelTypeOpenAI,
@@ -316,18 +317,27 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			mode: channelTestModeImage, endpoint: constant.EndpointTypeImageGeneration, requestPath: "/v1/images/generations",
 			promptPath: "prompt", result: `{"data":[{"b64_json":"` + imageBase64 + `"}]}`,
 			imageURLs: []string{" ", "\t"},
+			size:      "1536x1024",
+		},
+		{
+			name: "mapped OpenAI image automatic aspect ratio", model: "custom-model-alias", channelType: constant.ChannelTypeOpenAI,
+			mode: channelTestModeImage, endpoint: constant.EndpointTypeImageGeneration, requestPath: "/v1/images/generations",
+			promptPath: "prompt", result: `{"data":[{"b64_json":"` + imageBase64 + `"}]}`,
+			resolution: "4K", ratio: "auto", size: "auto",
 		},
 		{
 			name: "mapped OpenAI image with references", model: "custom-model-alias", channelType: constant.ChannelTypeOpenAI,
 			mode: channelTestModeImage, endpoint: constant.EndpointTypeImageGeneration, requestPath: "/v1/images/edits",
 			promptPath: "prompt", result: `{"data":[{"b64_json":"` + imageBase64 + `"}]}`,
 			imageURLs: []string{" " + firstReference + " ", "", secondReference}, referencePath: "images.#.image_url",
+			resolution: "2K", ratio: "1:1", size: "2048x2048",
 		},
 		{
 			name: "native Gemini image", model: "gemini-3-pro-image-preview", channelType: constant.ChannelTypeGemini,
 			mode: channelTestModeImage, endpoint: constant.EndpointTypeGemini, requestPath: "/v1beta/models/gemini-3-pro-image-preview:generateContent",
 			promptPath: "contents.0.parts.0.text", result: geminiImage,
 			imageURLs: references, referencePath: "contents.0.parts.#.fileData.fileUri",
+			resolution: "4K", ratio: "3:4",
 		},
 		{
 			name: "Gemini alias manual image mode", model: "gemini-nano-banana-2.1", channelType: constant.ChannelTypeGemini,
@@ -336,20 +346,41 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			result: geminiImage,
 		},
 		{
+			name: "native Gemini image automatic aspect ratio", model: "gemini-3-pro-image-preview", channelType: constant.ChannelTypeGemini,
+			mode: channelTestModeImage, endpoint: constant.EndpointTypeGemini, requestPath: "/v1beta/models/gemini-3-pro-image-preview:generateContent",
+			promptPath: "contents.0.parts.0.text", result: geminiImage,
+			resolution: "2K", ratio: "auto",
+		},
+		{
+			name: "native xAI image", model: "grok-imagine-image", channelType: constant.ChannelTypeXai,
+			mode: channelTestModeImage, endpoint: constant.EndpointTypeImageGeneration, requestPath: "/v1/images/generations",
+			promptPath: "prompt", result: `{"data":[{"b64_json":"` + imageBase64 + `"}]}`,
+			resolution: "2K", ratio: "3:4",
+		},
+		{
 			name: "VolcEngine image with references", model: "doubao-seedream-5-0-lite-fixture", channelType: constant.ChannelTypeVolcEngine,
 			mode: channelTestModeImage, endpoint: constant.EndpointTypeImageGeneration, requestPath: "/api/v3/images/generations",
 			promptPath: "prompt", result: `{"data":[{"b64_json":"` + imageBase64 + `"}]}`,
 			imageURLs: references, referencePath: "image",
+			size: "1536x1024",
 		},
 		{
 			name: "Advanced Custom image translates ordered references", model: "seedream-5.5", channelType: constant.ChannelTypeAdvancedCustom,
 			mode: channelTestModeImage, endpoint: constant.EndpointTypeImageGeneration, requestPath: "/api/v3/images/generations",
 			promptPath: "prompt", result: `{"data":[{"b64_json":"` + imageBase64 + `"}]}`,
 			imageURLs: references, referencePath: "image",
+			resolution: "4K", ratio: "3:4", size: "3072x4096",
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			var requests atomic.Int32
+			resolution, ratio := scenario.resolution, scenario.ratio
+			if resolution == "" {
+				resolution = "1K"
+			}
+			if ratio == "" {
+				ratio = "16:9"
+			}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				var input common.RawMessage
@@ -375,6 +406,9 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 					switch scenario.channelType {
 					case constant.ChannelTypeOpenAI:
 						upstreamModel = "gpt-image-2.5-flare"
+						if scenario.resolution == "2K" {
+							upstreamModel = "mapped-for-2k"
+						}
 					case constant.ChannelTypeAdvancedCustom:
 						upstreamModel = "Seedream 5.5"
 						assert.False(t, gjson.GetBytes(input, "images").Exists())
@@ -383,8 +417,22 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 					}
 					assert.Equal(t, upstreamModel, gjson.GetBytes(input, "model").String())
 					assert.EqualValues(t, 1, gjson.GetBytes(input, "n").Int())
+					if scenario.channelType == constant.ChannelTypeXai {
+						assert.False(t, gjson.GetBytes(input, "size").Exists())
+						assert.Equal(t, strings.ToLower(resolution), gjson.GetBytes(input, "resolution").String())
+						assert.Equal(t, ratio, gjson.GetBytes(input, "aspect_ratio").String())
+					} else {
+						assert.Equal(t, scenario.size, gjson.GetBytes(input, "size").String())
+					}
 				case constant.EndpointTypeGemini:
 					assert.Equal(t, "IMAGE", gjson.GetBytes(input, "generationConfig.responseModalities.1").String())
+					assert.Equal(t, resolution, gjson.GetBytes(input, "generationConfig.imageConfig.imageSize").String())
+					aspectRatio := gjson.GetBytes(input, "generationConfig.imageConfig.aspectRatio")
+					if ratio == "auto" {
+						assert.False(t, aspectRatio.Exists())
+					} else {
+						assert.Equal(t, ratio, aspectRatio.String())
+					}
 				}
 				if scenario.channelType == constant.ChannelTypeCodex {
 					assert.Equal(t, "Bearer "+oauthAccessToken, r.Header.Get("Authorization"))
@@ -405,6 +453,11 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			}
 			if scenario.model == "custom-model-alias" {
 				channel.ModelMapping = lo.ToPtr(`{"custom-model-alias":"alias-hop","alias-hop":"gpt-image-2.5-flare"}`)
+				if scenario.resolution == "2K" {
+					channel.SetSetting(dto.ChannelSettings{ImageResolutionModelMapping: dto.ImageResolutionModelMapping{
+						scenario.model: {"2K": "mapped-for-2k"},
+					}})
+				}
 			}
 			if scenario.channelType == constant.ChannelTypeAdvancedCustom {
 				channel.ModelMapping = lo.ToPtr(`{"seedream-5.5":"Seedream 5.5"}`)
@@ -438,7 +491,8 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			assert.Equal(t, defaultMode, gjson.GetBytes(options.Body.Bytes(), "data.models.0.default_mode").String())
 			assert.Equal(t, string(scenario.endpoint), gjson.GetBytes(options.Body.Bytes(), "data.models.0."+scenario.mode+"_endpoint_types.0").String())
 
-			testRequest := channelTestInput{Model: scenario.model, Mode: scenario.mode, Prompt: prompt, ImageURLs: scenario.imageURLs}
+			testRequest := channelTestInput{Model: scenario.model, Mode: scenario.mode, Prompt: prompt, ImageURLs: scenario.imageURLs,
+				Resolution: scenario.resolution, AspectRatio: scenario.ratio}
 			body, err := common.Marshal(testRequest)
 			require.NoError(t, err)
 			request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
@@ -468,6 +522,8 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 					assert.Equal(t, 3, response.Data.Image.Width)
 					assert.Equal(t, 2, response.Data.Image.Height)
 					assert.Equal(t, "data:image/png;base64,"+imageBase64, response.Data.Image.DataURL)
+					assert.Equal(t, resolution, response.Data.Image.RequestedResolution)
+					assert.Equal(t, ratio, response.Data.Image.AspectRatio)
 				}
 			}
 
@@ -476,6 +532,24 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			rejected := httptest.NewRecorder()
 			router.ServeHTTP(rejected, invalid)
 			assert.Equal(t, http.StatusBadRequest, rejected.Code)
+			if scenario.mode == channelTestModeImage {
+				for _, invalidSpec := range []string{`"resolution":"8K"`, `"aspect_ratio":"9:0"`} {
+					invalid := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"`+scenario.model+`","mode":"image",`+invalidSpec+`}`))
+					invalid.Header.Set("Content-Type", "application/json")
+					rejected := httptest.NewRecorder()
+					router.ServeHTTP(rejected, invalid)
+					assert.Equal(t, http.StatusBadRequest, rejected.Code)
+				}
+			}
+			if scenario.channelType == constant.ChannelTypeXai {
+				invalid := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"grok-imagine-image","mode":"image","resolution":"4K","aspect_ratio":"3:4"}`))
+				invalid.Header.Set("Content-Type", "application/json")
+				rejected := httptest.NewRecorder()
+				router.ServeHTTP(rejected, invalid)
+				require.Equal(t, http.StatusOK, rejected.Code)
+				assert.False(t, gjson.GetBytes(rejected.Body.Bytes(), "success").Bool())
+				assert.Contains(t, gjson.GetBytes(rejected.Body.Bytes(), "message").String(), "1k or 2k")
+			}
 			if scenario.referencePath != "" {
 				testRequest.ImageURLs = []string{"https://127.0.0.1/private.png"}
 				body, err := common.Marshal(testRequest)
@@ -541,9 +615,11 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 						assert.Equal(t, http.MethodPost, r.Method)
 						body, err := io.ReadAll(r.Body)
 						assert.NoError(t, err)
-						args := map[string]any{"prompt": prompt, "size": "1K", "ratio": "1:1"}
+						args := map[string]any{"prompt": prompt, "size": "1K", "ratio": "16:9"}
 						if scenario.withReferences {
 							args["images"] = references
+							args["size"] = "2K"
+							args["ratio"] = "3:4"
 						}
 						expected, err := common.Marshal(map[string]any{"model": "seedream-5.5", "args": args})
 						assert.NoError(t, err)
@@ -596,6 +672,8 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 				testRequest := channelTestInput{Model: "seedream-5-pro", Mode: channelTestModeImage, Prompt: prompt}
 				if scenario.withReferences {
 					testRequest.ImageURLs = references
+					testRequest.Resolution = "2K"
+					testRequest.AspectRatio = "3:4"
 				}
 				body, err := common.Marshal(testRequest)
 				require.NoError(t, err)
@@ -619,6 +697,13 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 				assert.Equal(t, "data:image/png;base64,"+imageBase64, result.Get("data.image.data_url").String())
 				assert.EqualValues(t, 3, result.Get("data.image.width").Int())
 				assert.EqualValues(t, 2, result.Get("data.image.height").Int())
+				if scenario.withReferences {
+					assert.Equal(t, "2K", result.Get("data.image.requested_resolution").String())
+					assert.Equal(t, "3:4", result.Get("data.image.aspect_ratio").String())
+				} else {
+					assert.Equal(t, "1K", result.Get("data.image.requested_resolution").String())
+					assert.Equal(t, "16:9", result.Get("data.image.aspect_ratio").String())
+				}
 			})
 		}
 	})

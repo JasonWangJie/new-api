@@ -30,7 +30,9 @@ import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { parseTiersFromExpr } from '@/features/pricing/lib/billing-expr'
 import { evaluateBillingExpression } from '@/features/pricing/lib/billing-expression/runtime'
+import { getDynamicPriceEntries } from '@/features/pricing/lib/dynamic-price'
 import { tryParseTaskVisualConfig } from '@/features/pricing/lib/task-expr'
 import { tryParseVisualConfig } from '@/features/pricing/lib/tier-expr'
 import type { BillingUsageSchema } from '@/features/pricing/types'
@@ -179,6 +181,52 @@ it('requires four upscale prices and saves prices in USD for the next scale brac
       request: { body: { scale: 2.1 } },
     })
   ).toMatchObject({ status: 'success', matchedTier: '3x', cost: 30000 })
+})
+
+it('retains upscale prices while switching and reloads saved output pixel pricing', async () => {
+  const editor = renderEditor({
+    name: 'upscale-span-48',
+    billingMode: 'tiered_expr',
+    billingExpr:
+      'param("scale") <= 1 ? tier("1x", fixed(0)) : param("scale") <= 2 ? tier("2x", fixed(0.02)) : param("scale") <= 3 ? tier("3x", fixed(0.03)) : tier("4x", fixed(0.04))',
+  })
+  const user = userEvent.setup()
+  expect(screen.getByRole('textbox', { name: '2×' })).toHaveValue('0.02')
+  await user.click(screen.getByRole('combobox', { name: 'Pricing basis' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Output pixel count' })
+  )
+  expect(screen.getByRole('textbox', { name: '≤ 4.2 MP' })).toHaveValue('0')
+  const secondTier = screen.getByRole('textbox', { name: '> 4.2 to ≤ 16.8 MP' })
+  expect(secondTier).toHaveValue('0.02')
+  fireEvent.change(secondTier, { target: { value: '0.05' } })
+  const draft = await commit(editor.ref)
+  expect(draft?.billingExpr).toContain('param("output_pixels") <= 4200000')
+  expect(
+    evaluateBillingExpression(draft?.billingExpr ?? '', {
+      request: { body: { output_pixels: 4_200_001 } },
+    })
+  ).toMatchObject({ status: 'success', matchedTier: '1680w', cost: 50000 })
+  const publishedTiers = parseTiersFromExpr(draft?.billingExpr ?? '')
+  expect(publishedTiers.map(({ label }) => label)).toEqual([
+    '420w',
+    '1680w',
+    '6720w',
+    '13440w',
+  ])
+  expect(
+    getDynamicPriceEntries(publishedTiers[1], { tokenUnit: 'M' })
+  ).toMatchObject([{ value: 0.05, unit: 'image' }])
+  editor.reload({ name: 'upscale-span-48', ...draft })
+  expect(
+    screen.getByRole('combobox', { name: 'Pricing basis' })
+  ).toHaveTextContent('Output pixel count')
+  expect(
+    screen.getByRole('textbox', { name: '> 4.2 to ≤ 16.8 MP' })
+  ).toHaveValue('0.05')
+  await user.click(screen.getByRole('combobox', { name: 'Pricing basis' }))
+  await user.click(await screen.findByRole('option', { name: 'Scale factor' }))
+  expect(screen.getByRole('textbox', { name: '2×' })).toHaveValue('0.05')
 })
 
 it('previews legacy conversion in the selected currency and applies only after confirmation', async () => {

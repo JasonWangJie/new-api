@@ -54,6 +54,14 @@ import {
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon } from '@/components/ui/input-group'
 import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Sheet,
   SheetContent,
   SheetDescription,
@@ -85,6 +93,12 @@ import {
   createDefaultTaskVisualConfig,
   generateTaskExprFromConfig,
 } from '@/features/pricing/lib/task-expr'
+import {
+  buildUpscalePricing,
+  formatUpscalePricingBracket,
+  readUpscalePricing,
+  type UpscalePricingBasis,
+} from '@/features/pricing/lib/upscale-pricing'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -146,22 +160,6 @@ const UPSCALE_MODELS = new Set([
   'upscale-realesrgan',
 ])
 const UPSCALE_BRACKETS = [1, 2, 3, 4]
-
-function readUpscalePrices(expression: string) {
-  return UPSCALE_BRACKETS.map((bracket) => {
-    const pattern = new RegExp(
-      `tier\\(\\s*"${bracket}x"\\s*,\\s*fixed\\(\\s*([^)]*)\\)`
-    )
-    return pattern.exec(expression)?.[1]?.trim() ?? ''
-  })
-}
-
-function buildUpscaleExpression(prices: string[]) {
-  return UPSCALE_BRACKETS.map((bracket, index) => {
-    const tier = `tier("${bracket}x", fixed(${prices[index]}))`
-    return bracket === 4 ? tier : `param("scale") <= ${bracket} ? ${tier} :`
-  }).join('\n')
-}
 
 export const ModelPricingSheet = forwardRef<
   ModelPricingEditorPanelHandle,
@@ -225,7 +223,7 @@ export const ModelPricingEditorPanel = forwardRef<
   },
   ref
 ) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const promptPriceId = useId()
   const formElementRef = useRef<HTMLFormElement>(null)
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
@@ -303,7 +301,10 @@ export const ModelPricingEditorPanel = forwardRef<
   const watchedValues = form.watch()
   const upscalePricing = UPSCALE_MODELS.has(watchedValues.name.trim())
   const pricingMode = upscalePricing ? 'tiered_expr' : selectedPricingMode
-  const upscalePrices = upscalePricing ? readUpscalePrices(billingExpr) : []
+  const upscaleDraft = upscalePricing ? readUpscalePricing(billingExpr) : null
+  const upscaleBasis = upscaleDraft?.basis ?? 'scale'
+  const upscalePrices = upscaleDraft?.prices ?? ['', '', '', '']
+  const upscaleBasisId = `${promptPriceId}-upscale-pricing-basis`
   let previewRequest = ''
   if (
     !upscalePricing &&
@@ -663,10 +664,13 @@ export const ModelPricingEditorPanel = forwardRef<
 
   const validatePricingValues = useCallback(() => {
     if (upscalePricing) {
-      const missingPrice = readUpscalePrices(billingExpr).some(
-        (price) =>
-          price === '' || !Number.isFinite(Number(price)) || Number(price) < 0
-      )
+      const prices = readUpscalePricing(billingExpr)?.prices
+      const missingPrice =
+        !prices ||
+        prices.some(
+          (price) =>
+            price === '' || !Number.isFinite(Number(price)) || Number(price) < 0
+        )
       setUpscalePriceError(missingPrice)
       return !missingPrice
     }
@@ -730,7 +734,7 @@ export const ModelPricingEditorPanel = forwardRef<
         return {
           name: values.name.trim(),
           billingMode: 'tiered_expr',
-          billingExpr: buildUpscaleExpression(readUpscalePrices(billingExpr)),
+          billingExpr,
         } satisfies ModelRatioData
       }
       const data: ModelRatioData = {
@@ -868,16 +872,54 @@ export const ModelPricingEditorPanel = forwardRef<
       <p className='text-sm font-medium'>
         {t('Set a price per image for each upscale bracket.')}
       </p>
+      <Field>
+        <FieldLabel htmlFor={upscaleBasisId}>{t('Pricing basis')}</FieldLabel>
+        <Select<UpscalePricingBasis>
+          value={upscaleBasis}
+          onValueChange={(basis) => {
+            if (basis == null || basis === upscaleBasis) return
+            setBillingExpr(buildUpscalePricing(basis, upscalePrices))
+          }}
+          items={[
+            { value: 'scale', label: t('Scale factor') },
+            { value: 'output_pixels', label: t('Output pixel count') },
+          ]}
+        >
+          <SelectTrigger id={upscaleBasisId} className='w-full sm:w-56'>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value='scale'>{t('Scale factor')}</SelectItem>
+              <SelectItem value='output_pixels'>
+                {t('Output pixel count')}
+              </SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </Field>
       <FieldDescription>
-        {t('Fractional scales are billed at the next whole-number bracket.')}
+        {upscaleBasis === 'scale'
+          ? t('Fractional scales are billed at the next whole-number bracket.')
+          : t(
+              'The output pixel count is the final image width multiplied by its height.'
+            )}
       </FieldDescription>
       <div className='grid grid-cols-2 gap-3'>
         {UPSCALE_BRACKETS.map((bracket, index) => {
           const id = `${promptPriceId}-upscale-${bracket}`
           return (
             <Field key={bracket}>
-              <FieldLabel htmlFor={id}>{bracket}×</FieldLabel>
+              <FieldLabel htmlFor={id}>
+                {formatUpscalePricingBracket(
+                  upscaleBasis,
+                  index,
+                  t,
+                  i18n.language
+                )}
+              </FieldLabel>
               <PricingAmountInput
+                key={upscaleBasis}
                 id={id}
                 currency={currency}
                 value={upscalePrices[index]}
@@ -885,7 +927,7 @@ export const ModelPricingEditorPanel = forwardRef<
                 onChange={(value) => {
                   const prices = [...upscalePrices]
                   prices[index] = value
-                  setBillingExpr(buildUpscaleExpression(prices))
+                  setBillingExpr(buildUpscalePricing(upscaleBasis, prices))
                   setUpscalePriceError(false)
                 }}
               />

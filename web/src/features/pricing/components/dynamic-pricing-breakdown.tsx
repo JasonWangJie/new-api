@@ -60,6 +60,7 @@ import {
   taskUsageUnitLabel,
   taskPricingConditions,
 } from '../lib/task-price-display'
+import { formatUpscalePricingBracket } from '../lib/upscale-pricing'
 import type { BillingUsageSchema, BillingUsageUnit } from '../types'
 
 type DynamicPricingBreakdownProps = {
@@ -182,6 +183,14 @@ function formatBreakdownConditionSummary(
   tierCount: number
 ): string {
   if (!isTaskBreakdownTier(tier)) {
+    if (tier.upscaleBracket) {
+      return formatUpscalePricingBracket(
+        tier.upscaleBracket.basis,
+        tier.upscaleBracket.index,
+        t,
+        language
+      )
+    }
     if (tier.conditionText) {
       return (
         formatBillingCondition(tier.conditionText, t, language) ??

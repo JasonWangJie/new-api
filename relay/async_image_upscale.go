@@ -25,12 +25,12 @@ const upscaleSubmitPath = "/v1/images/edits/async"
 
 var upscaleDownloadProfile = dto.UpstreamAsyncProfile{ID: "yali-upscale", MediaType: dto.UpstreamAsyncMediaImage}
 
-func validateAsyncImageUpscaleOutput(request service.AsyncImageRequest, images []service.ImageBytes, cfg service.ImageRuntimeConfig) error {
+func validateAsyncImageUpscaleOutput(request service.AsyncImageRequest, images []service.ImageBytes) error {
 	if len(images) != 1 {
 		return &service.AsyncImageFailure{Code: 607, InternalCode: "output_parse_failed", Message: "Upstream upscale task must return one image"}
 	}
 	image := images[0]
-	if image.Width <= 0 || image.Height <= 0 || max(image.Width, image.Height) > service.UpscaleMaxEdge || int64(image.Width)*int64(image.Height) > min(cfg.DownloadMaxPixels, service.UpscaleMaxPixels) {
+	if service.ImageUpscaleOutputPixels(image.Width, image.Height) == 0 {
 		return &service.AsyncImageFailure{Code: 607, InternalCode: "output_parse_failed", Message: "Upstream upscale result exceeds the output dimensions limit"}
 	}
 	knownDimensions := request.UpscaleWidth != 0 || request.UpscaleHeight != 0

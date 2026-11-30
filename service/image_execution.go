@@ -148,7 +148,7 @@ func (snapshot imageExecutionSnapshot) candidates(policy model.ImageGroupPolicy,
 		if len(bindings) > 0 && !slices.ContainsFunc(bindings, func(binding model.ImageChannelPool) bool { return binding.ChannelId == channel.Id }) {
 			continue
 		}
-		mapped, available, err := imageChannelForResolution(channel, name, resolution)
+		mapped, available, err := ImageChannelForResolution(channel, name, resolution)
 		if err != nil || !available || !ImageChannelSupportsPlatform(mapped, name, policy.Platform) {
 			continue
 		}

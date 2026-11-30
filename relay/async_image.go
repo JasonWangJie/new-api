@@ -72,11 +72,14 @@ func FreezeAsyncImageBilling(ctx context.Context, token model.Token, request ser
 		return service.MediaBillingSnapshot{}, errors.New("invalid image count")
 	}
 	upscale := request.Kind == service.AsyncImageKindUpscale
+	var upscaleExpression string
 	if upscale {
 		if request.Count != 1 || request.UpscaleScaleTenths < 10 || request.UpscaleScaleTenths > 40 {
 			return service.MediaBillingSnapshot{}, errors.New("invalid image upscale pricing parameters")
 		}
-		if !service.ImageUpscalePricingConfigured(request.Model) {
+		upscaleExpression, _ = billing_setting.GetBillingExpr(request.Model)
+		if !service.IsImageUpscaleModel(request.Model) || billing_setting.GetBillingMode(request.Model) != billing_setting.BillingModeTieredExpr ||
+			billing_setting.ValidateImageUpscalePricing(upscaleExpression) != nil {
 			return service.MediaBillingSnapshot{}, fmt.Errorf("image upscale model %s requires four fixed prices", request.Model)
 		}
 		// Upscaling always uses the public model's price in the selected group.
@@ -152,7 +155,18 @@ func FreezeAsyncImageBilling(ctx context.Context, token model.Token, request ser
 			return service.MediaBillingSnapshot{}, err
 		}
 	}
-	facts := service.ImageBillingSpecifications(request, []service.ImageBytes{{Width: 1024, Height: 1024}})[0]
+	estimatedImage := service.ImageBytes{Width: 1024, Height: 1024}
+	if upscale {
+		estimatedImage.Width, estimatedImage.Height = request.UpscaleWidth, request.UpscaleHeight
+	}
+	facts := service.ImageBillingSpecifications(request, []service.ImageBytes{estimatedImage})[0]
+	if upscale {
+		if pixels := billing_setting.ImageUpscaleMaxPricePixels(upscaleExpression); pixels > 0 && facts["output_pixels"] == nil {
+			// The URL is still going directly to the provider. Hold the most
+			// expensive bracket even when configured prices are nonmonotonic.
+			facts["output_pixels"] = pixels
+		}
+	}
 	encoded, err := common.Marshal(facts)
 	if err != nil {
 		return service.MediaBillingSnapshot{}, err
@@ -170,7 +184,7 @@ func FreezeAsyncImageBilling(ctx context.Context, token model.Token, request ser
 		return service.MediaBillingSnapshot{}, err
 	}
 	if upscale && (info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.EstimatedBillingUnit != billingexpr.BillingUnitRequest ||
-		billing_setting.ValidateImageUpscalePricing(info.TieredBillingSnapshot.ExprString) != nil) {
+		info.TieredBillingSnapshot.ExprString != upscaleExpression) {
 		return service.MediaBillingSnapshot{}, errors.New("image upscale pricing changed during admission")
 	}
 	info.PriceData = price
@@ -1045,6 +1059,9 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 // crosses the submission barrier, including after a worker restart.
 func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task model.AsyncImageTask, info *relaycommon.RelayInfo, request service.AsyncImageRequest, completion service.AsyncImageCompletion, cfg service.ImageRuntimeConfig, funding model.ImageFundingSelection, downloadHuahuo huahuoImageDownloader) (*service.AsyncImageOutput, model.AsyncImageBill, error) {
 	c.Request = c.Request.WithContext(ctx)
+	if request.Kind == service.AsyncImageKindUpscale {
+		cfg.DownloadMaxPixels = service.UpscaleMaxPixels
+	}
 	if request.MixedRouting != nil && completion.UsageFields != nil {
 		if completion.UsageFields["invalid_upstream_usage"] {
 			return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 606, InternalCode: "billing_usage_missing", Message: "Upstream image task reported invalid token usage"}
@@ -1139,7 +1156,7 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 		return nil, model.AsyncImageBill{}, classifyAsyncImageOutputFailure(task, err)
 	}
 	if request.Kind == service.AsyncImageKindUpscale {
-		if err := validateAsyncImageUpscaleOutput(request, images, cfg); err != nil {
+		if err := validateAsyncImageUpscaleOutput(request, images); err != nil {
 			return nil, model.AsyncImageBill{}, err
 		}
 		images[0].SourceURL = ""
