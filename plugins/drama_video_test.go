@@ -1036,6 +1036,50 @@ func TestDramaVideoHostDownloadAndFrozenBilling(t *testing.T) {
 	}
 }
 
+func TestDramaVideoContentSource(t *testing.T) {
+	plugin := loadDramaVideoPlugin(t)
+	const dramaBaseURL = "https://drama.dafeiyangapi.top"
+	const signedURL = "https://v26-octo-download.jianying.com/opaque-path?signature=a%2Bb&expires=123"
+	for _, sample := range []struct {
+		name, baseURL, status, resultURL string
+		wantDirect                       bool
+	}{
+		{name: "signed original", baseURL: dramaBaseURL, status: "completed", resultURL: signedURL, wantDirect: true},
+		{name: "other upstream", baseURL: "https://upstream.example", status: "completed", resultURL: signedURL},
+		{name: "relative content", baseURL: dramaBaseURL, status: "completed", resultURL: "/v1/videos/upstream/content"},
+		{name: "authenticated content", baseURL: dramaBaseURL, status: "completed", resultURL: dramaBaseURL + "/v1/videos/upstream/content"},
+		{name: "missing original", baseURL: dramaBaseURL, status: "completed"},
+		{name: "unfinished result", baseURL: dramaBaseURL, status: "in_progress", resultURL: signedURL},
+		{name: "unrecognized host", baseURL: dramaBaseURL, status: "completed", resultURL: "https://v26-octo-download.jianying.com.example/video"},
+		{name: "invalid URL", baseURL: dramaBaseURL, status: "completed", resultURL: "https://v26-octo-download.jianying.com/%zz"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			adaptor := pluginadaptor.New(plugin)
+			adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: sample.baseURL, ApiKey: "channel-key"}})
+			data, err := common.Marshal(map[string]any{"status": sample.status, "metadata": map[string]any{"url": sample.resultURL}})
+			require.NoError(t, err)
+			task := &model.Task{
+				TaskID: "task_public", Status: model.TaskStatusSuccess, Data: data,
+				PrivateData: model.TaskPrivateData{UpstreamTaskID: "upstream"},
+			}
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				descriptor, err := adaptor.BuildContentRequest(task, "video", relaychannel.TaskArtifactClientRequest{Method: method})
+				require.NoError(t, err)
+				assert.Equal(t, method, descriptor.Method)
+				if sample.wantDirect {
+					assert.Equal(t, signedURL, descriptor.URL)
+					assert.True(t, descriptor.Credentialless)
+					assert.Empty(t, descriptor.Headers)
+					continue
+				}
+				assert.Equal(t, sample.baseURL+"/v1/videos/upstream/content", descriptor.URL)
+				assert.Equal(t, "Bearer channel-key", descriptor.Headers["Authorization"])
+				assert.False(t, descriptor.Credentialless)
+			}
+		})
+	}
+}
+
 func TestDramaVideoHTTPTaskLifecycle(t *testing.T) {
 	plugin := loadDramaVideoPlugin(t)
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "drama-polling.db")), &gorm.Config{})

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -913,6 +915,91 @@ func TestProxyTaskMediaYuxiboxPublicHTTPSRedirect(t *testing.T) {
 		require.NoError(t, model.DB.First(&job, job.ID).Error)
 		assert.JSONEq(t, `["video"]`, job.ArtifactKeys)
 	})
+}
+
+type taskMediaRoundTripper func(*http.Request) (*http.Response, error)
+
+func (roundTrip taskMediaRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
+func TestPersistAsyncVideoDownloadsDramaDirectResult(t *testing.T) {
+	task := setupGenericTaskTest(t)
+	previousRegistry, previousCache := pluginruntime.DefaultRegistry, common.MemoryCacheEnabled
+	pluginruntime.DefaultRegistry, common.MemoryCacheEnabled = pluginruntime.NewRegistry(), false
+	t.Cleanup(func() { pluginruntime.DefaultRegistry, common.MemoryCacheEnabled = previousRegistry, previousCache })
+	source, err := builtinplugins.Source("drama")
+	require.NoError(t, err)
+	plugin, err := pluginruntime.DefaultRegistry.RegisterFactory(source, pluginruntime.Options{Key: "drama"})
+	require.NoError(t, err)
+
+	t.Setenv("ASYNC_IMAGE_ACTIVE_KEY_ID", "drama-storage")
+	t.Setenv("ASYNC_IMAGE_PAYLOAD_KEYS", "drama-storage:"+base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 32))))
+	cfg := service.DefaultMediaRuntimeConfig()
+	cfg.VideoAsyncEnabled, cfg.LocalPath, cfg.MaxFileBytes = true, t.TempDir(), 4096
+	require.NoError(t, service.SaveMediaRuntimeConfig(t.Context(), cfg))
+
+	baseURL, setting := "https://drama.dafeiyangapi.top", `{"task_plugin_key":"drama"}`
+	frozen := model.Channel{Id: task.ChannelId, Type: constant.ChannelTypeTaskPlugin, Key: "channel-key", BaseURL: &baseURL, Setting: &setting}
+	channelBytes, err := common.Marshal(frozen)
+	require.NoError(t, err)
+	channelCipher, err := service.EncryptImagePayload(channelBytes, "media-channel:"+task.TaskID)
+	require.NoError(t, err)
+	job := model.AsyncMediaJob{
+		TaskId: task.TaskID, IdentityHash: "drama-direct-storage", UserId: task.UserId, TokenId: 2, ChannelId: task.ChannelId,
+		Provider: "drama", Model: "seedance2.5-A", Status: "submitted", StorageStatus: "saving", BillingStatus: "settled",
+		ChannelCipher: channelCipher, LeaseToken: "drama-storage-lease", ExpiresAt: time.Now().Unix() + 3600,
+	}
+	require.NoError(t, model.DB.Create(&job).Error)
+	const resultURL = "https://v26-octo-download.jianying.com/video.mp4?signature=test"
+	task.Platform = "drama"
+	task.Properties.OriginModelName, task.Properties.UpstreamModelName = "seedance2.5-A", "seedance2.5-A"
+	task.PrivateData = model.TaskPrivateData{
+		AsyncMedia: true, UpstreamTaskID: "drama-job", Key: "original-key",
+		Execution: &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "drama", Version: plugin.Meta.Version, APIVersion: 1}},
+	}
+	task.Data = []byte(`{"id":"drama-job","status":"completed","metadata":{"url":"` + resultURL + `"}}`)
+	require.NoError(t, model.DB.Save(task).Error)
+	captured, err := service.CaptureAsyncMediaOutput(t.Context(), task)
+	require.NoError(t, err)
+	require.True(t, captured)
+	require.NoError(t, model.DB.First(&job, job.ID).Error)
+	task.Data = nil
+
+	previousFetch := *system_setting.GetFetchSetting()
+	// The fake transport keeps the entire fixture independent of external DNS and HTTP.
+	*system_setting.GetFetchSetting() = system_setting.FetchSetting{EnableSSRFProtection: true, AllowedPorts: []string{"443"}}
+	t.Cleanup(func() { *system_setting.GetFetchSetting() = previousFetch })
+	service.InitHttpClient()
+	client := service.GetSSRFProtectedHTTPClient()
+	previousTransport := client.Transport
+	t.Cleanup(func() { client.Transport = previousTransport })
+	video := taskMediaMP4Fixture()
+	var downloads atomic.Int32
+	client.Transport = taskMediaRoundTripper(func(request *http.Request) (*http.Response, error) {
+		downloads.Add(1)
+		assert.Equal(t, http.MethodGet, request.Method)
+		if request.URL.String() != resultURL {
+			return nil, fmt.Errorf("unexpected video download URL %q", request.URL)
+		}
+		assert.Empty(t, request.Header.Get("Authorization"))
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"video/mp4"}},
+			Body: io.NopCloser(bytes.NewReader(video)), ContentLength: int64(len(video)),
+		}, nil
+	})
+
+	require.NoError(t, PersistAsyncVideo(t.Context(), job, task))
+	assert.EqualValues(t, 1, downloads.Load())
+	ref, err := service.GetTaskArtifactStore().Resolve(task, "video")
+	require.NoError(t, err)
+	require.NotNil(t, ref)
+	assert.Equal(t, "video/mp4", ref.MimeType)
+	stored, err := os.ReadFile(filepath.Join(ref.Bucket, ref.ObjectKey))
+	require.NoError(t, err)
+	assert.Equal(t, video, stored)
+	require.NoError(t, model.DB.First(&job, job.ID).Error)
+	assert.JSONEq(t, `["video"]`, job.ArtifactKeys)
 }
 
 func TestPersistAsyncVideoRefreshesDynamicResultURL(t *testing.T) {

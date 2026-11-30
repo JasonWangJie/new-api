@@ -146,7 +146,7 @@ export const meta = {
   key: "drama",
   name: "Drama Video A / E / F / G / H3",
   icon: "text:DR",
-  version: "1.1.11",
+  version: "1.1.12",
   author: { name: "new-api contributors" },
   baseUrl: "https://drama.dafeiyangapi.top",
   website: "https://drama.dafeiyangapi.top/docs/drama",
@@ -643,6 +643,16 @@ export function buildContentRequest(ctx) {
   if (ctx.artifactKey === "last_frame" && ctx.data && typeof ctx.data.last_frame_url === "string" && ctx.data.last_frame_url)
     return { method: ctx.clientRequest.method, url: ctx.data.last_frame_url, credentialless: true };
   if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
+
+  const resultURL = ctx.data?.metadata?.url;
+  if (ctx.baseUrl.toLowerCase().replace(/\/$/, "") === meta.baseUrl && ctx.data?.status === "completed" && typeof resultURL === "string") {
+    const url = resultURL.trim();
+    // Preserve the signed URL as supplied and use the known public result CDN without channel credentials.
+    if (/^https:\/\/v[0-9]+-octo-download\.jianying\.com\/[^\s\\#\x00-\x1f\x7f]+$/i.test(url) && !/%(?![0-9a-f]{2})/i.test(url)) {
+      return { method: ctx.clientRequest.method, url, credentialless: true };
+    }
+  }
+
   return {
     method: ctx.clientRequest.method,
     url: ctx.baseUrl + "/v1/videos/" + encodeURIComponent(ctx.upstreamTaskId) + "/content",
