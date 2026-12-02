@@ -603,10 +603,32 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			UpstreamModel:       pinned.MappedModel,
 			Stream:              stream,
 		}
+		if pinned.Protocol == "openai_video" {
+			if profile, exists := c.Get("task_plugin_video_profile"); exists {
+				if videoProfile, ok := profile.(pluginruntime.VideoProfile); ok {
+					videoProfile = pluginruntime.CloneVideoProfile(videoProfile)
+					protocolContext.VideoProfile = &videoProfile
+				}
+			}
+			if protocolContext.VideoProfile == nil {
+				videoModel := pinned.MappedModel
+				if videoModel == "" {
+					videoModel = pinned.Model
+				}
+				if protocolContext.UpstreamModel == "" && videoModel != pinned.Model {
+					protocolContext.UpstreamModel = videoModel
+				}
+			}
+		}
 		hookStarted := time.Now()
 		candidates := pinned.Candidates
 		if len(candidates) == 0 {
 			candidates = []pluginruntime.ProtocolBinding{{Plugin: pinned.Plugin, Protocol: pinned.Protocol, Operation: pinned.Operation, Model: pinned.Model}}
+		}
+		if pinned.Protocol == "openai_video" && protocolContext.VideoProfile == nil {
+			if profile, err := service.EffectiveVideoProfile(candidates[0], pinned.Model, service.VideoModelOverrides{}); err == nil {
+				protocolContext.VideoProfile = &profile
+			}
 		}
 		accepted := make([]pluginruntime.ProtocolBinding, 0, len(candidates))
 		var resolved map[string]any
@@ -648,6 +670,47 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 				reason = "resolved_model_not_owned"
 				detail = fmt.Sprintf("model %q is not served by this plugin", model)
 			}
+			if detail == "" && candidate.Protocol == "openai_video" && c.GetBool("async_video_channel_selected") {
+				original, _ := c.Get("async_video_original_body")
+				originalBody, originalOK := original.(map[string]any)
+				files, _ := c.Get("async_video_original_files")
+				originalFiles, _ := files.([]map[string]any)
+				if c.GetBool("async_media_mixed_video") {
+					if bodyContext, ok := requestContext.Body.(map[string]any); ok && bodyContext["kind"] == string(pluginruntime.BodyJSON) {
+						if body, ok := bodyContext["value"].(map[string]any); ok {
+							originalBody, originalOK = body, true
+						}
+					}
+					originalFiles = requestContext.Files
+				}
+				if !originalOK || protocolContext.VideoProfile == nil {
+					detail = "video capability validation is unavailable"
+				} else {
+					action, _ := result["action"].(string)
+					if action == "" {
+						action = service.InferVideoRequestAction(protocolContext.Operation, originalBody, originalFiles)
+						result["action"] = action
+					}
+					if c.GetBool("async_media_mixed_video") {
+						if err := service.ValidateMixedVideoDecoderIntent(*protocolContext.VideoProfile, candidate.Plugin.Meta.Key, protocolContext.UpstreamModel, pinned.Model, c.GetString("async_media_operation"), originalBody, originalFiles, result); err != nil {
+							detail = err.Error()
+							c.Set("async_video_host_validation_error", true)
+							if service.IsVideoReferenceResolutionError(err) {
+								referenceResolutionRejected = true
+							}
+						}
+					} else {
+						requestBody, present := result["requestBody"]
+						if !present {
+							requestBody = originalBody
+						}
+						if err := service.ValidateVideoProfileRequest(*protocolContext.VideoProfile, action, requestBody, originalFiles); err != nil {
+							detail = err.Error()
+							c.Set("async_video_host_validation_error", true)
+						}
+					}
+				}
+			}
 			if detail != "" {
 				logger.LogWarn(c, "task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=parse_request reason=%s err=%q elapsed_ms=%d",
 					pinned.Generation.Number, candidate.Plugin.Meta.Key, reason, detail, time.Since(hookStarted).Milliseconds())
@@ -668,6 +731,14 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{
 					"type": "new_api_error", "code": "", "message": service.VideoReferenceResolutionErrorMessage,
 				}})
+				return
+			}
+			if pinned.Protocol == "openai_video" && c.GetBool("async_media_mixed_video") {
+				if c.GetBool("async_video_host_validation_error") && len(failures) > 0 {
+					abortWithOpenAiMessage(c, http.StatusBadRequest, failures[0])
+					return
+				}
+				abortWithOpenAiMessage(c, http.StatusBadRequest, "The selected video channel rejected this request")
 				return
 			}
 			if len(candidates) > 1 {

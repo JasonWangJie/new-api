@@ -135,6 +135,8 @@ func PinAsyncVideoEndpoint() gin.HandlerFunc {
 		c.Set(common.KeyBodyStorage, normalizedStorage)
 		c.Request.Body, c.Request.ContentLength = io.NopCloser(normalizedStorage), int64(len(raw))
 		c.Request.Header.Set("Content-Type", contentType)
+		c.Set("async_video_original_body", body)
+		c.Set("async_video_original_files", view.Files)
 		facts, err := service.MixedVideoPublicFacts(body, operation, view.Files, profiles...)
 		if err != nil {
 			AsyncImagePublicError(c, 400, "invalid_request", err.Error())
@@ -177,7 +179,7 @@ func PinAsyncVideoEndpoint() gin.HandlerFunc {
 				if matches, _ := model.ChannelSatisfiesFilters(&channel, publicModel, constraints.Filters); !matches {
 					continue
 				}
-				candidate, err := service.DecodeMixedVideoCandidate(c.Request.Context(), channel, publicModel, operation, raw, capability.VideoOverrides, token.UserId, c.GetHeader("Content-Type"))
+				candidate, err := service.InspectMixedVideoCandidate(channel, publicModel, operation, raw, capability.VideoOverrides, c.GetHeader("Content-Type"))
 				if value, found := c.Get(service.VideoRoutingContextKey); err == nil && found {
 					if snapshot, ok := value.(*service.VideoRoutingSnapshot); ok {
 						err = snapshot.ValidateImageMaterials(raw, contentType, operation, candidate)
@@ -246,6 +248,9 @@ func pinMixedVideoCandidate(c *gin.Context, candidate service.MixedVideoCandidat
 	routing := jsplugin.DefaultRegistry.Generation()
 	c.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{Generation: routing, Plugin: binding.Plugin, Protocol: binding.Protocol, Operation: binding.Operation, Model: route.Model, MappedModel: candidate.UpstreamModel, Candidates: []jsplugin.ProtocolBinding{binding}})
 	c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: routing, Plugin: binding.Plugin})
+	profile := jsplugin.CloneVideoProfile(candidate.Profile)
+	c.Set("task_plugin_video_profile", profile)
+	c.Set("async_video_channel_selected", true)
 	c.Set("async_media_mixed_routing", route)
 	c.Set("async_media_mixed_video", true)
 	c.Set("mixed_video_billing", true)

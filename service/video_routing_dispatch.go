@@ -26,7 +26,7 @@ func RefreshConditionalVideoAdmission(ctx context.Context, job *model.AsyncMedia
 	if err != nil {
 		return err
 	}
-	current, _, _, currentErr := DecodeFrozenVideoRoutingTarget(ctx, snapshot, snapshot.TargetIndex, job.Group, request.Operation, job.UserId, request.frozenVideoMappingChannel())
+	current, _, _, currentErr := InspectFrozenVideoRoutingTarget(ctx, snapshot, snapshot.TargetIndex, job.Group, request.Operation, job.UserId, request.frozenVideoMappingChannel())
 	if currentErr == nil {
 		keyIndex := slices.Index(current.Channel.GetKeys(), request.Channel.Key)
 		if keyIndex >= 0 && (current.Channel.ChannelInfo.MultiKeyStatusList[keyIndex] == 0 || current.Channel.ChannelInfo.MultiKeyStatusList[keyIndex] == common.ChannelStatusEnabled) {
@@ -39,7 +39,7 @@ func RefreshConditionalVideoAdmission(ctx context.Context, job *model.AsyncMedia
 	var body []byte
 	contentType := request.ContentType
 	for index := snapshot.TargetIndex + 1; index < len(snapshot.Targets); index++ {
-		candidate, raw, ct, err := DecodeFrozenVideoRoutingTarget(ctx, snapshot, index, job.Group, request.Operation, job.UserId)
+		candidate, raw, ct, err := InspectFrozenVideoRoutingTarget(ctx, snapshot, index, job.Group, request.Operation, job.UserId)
 		if err != nil {
 			snapshot.Targets[index].Reason = SanitizeAsyncImageDiagnostic(err.Error(), 512)
 			continue
@@ -62,7 +62,7 @@ func RefreshConditionalVideoAdmission(ctx context.Context, job *model.AsyncMedia
 			if ok, _ := model.ChannelSatisfiesFilters(&channel, job.Model, snapshot.ChannelFilters()); !ok {
 				continue
 			}
-			candidate, err := DecodeMixedVideoCandidate(ctx, channel, job.Model, request.Operation, snapshot.SourceBody, capability.VideoOverrides, job.UserId, snapshot.SourceContentType)
+			candidate, err := request.inspectMixedVideoRetryCandidate(channel, job.Model, snapshot.SourceBody, snapshot.SourceContentType, capability.VideoOverrides)
 			if err == nil {
 				err = snapshot.ValidateImageMaterials(snapshot.SourceBody, snapshot.SourceContentType, request.Operation, candidate)
 			}

@@ -124,7 +124,7 @@ func PlanVideoRouting(ctx context.Context, config model.VideoRoutingConfig, rule
 	dispatchType := contentType
 	for index, target := range rule.Targets {
 		frozen := VideoRoutingFrozenTarget{Target: target}
-		candidate, body, ct, err := DecodeVideoRoutingTarget(ctx, target, group, operation, raw, contentType, userID)
+		candidate, body, ct, err := InspectVideoRoutingTarget(ctx, target, group, operation, raw, contentType, userID)
 		if err == nil && snapshot.ImageInputsFrozen {
 			err = snapshot.ValidateImageMaterials(raw, contentType, operation, candidate)
 		}
@@ -164,9 +164,19 @@ func PlanVideoRouting(ctx context.Context, config model.VideoRoutingConfig, rule
 	return snapshot, selected, dispatch, dispatchType, nil
 }
 
-// DecodeFrozenVideoRoutingTarget checks the live authority against the frozen
-// target identity. Parameter rewriting always starts from the source request.
+// InspectFrozenVideoRoutingTarget checks live host authority against a frozen
+// target before it enters a candidate or retry set.
+func InspectFrozenVideoRoutingTarget(ctx context.Context, snapshot *VideoRoutingSnapshot, index int, group, operation string, userID int, frozenChannel ...*model.Channel) (MixedVideoCandidate, []byte, string, error) {
+	return frozenVideoRoutingTarget(ctx, snapshot, index, group, operation, userID, false, frozenChannel...)
+}
+
+// DecodeFrozenVideoRoutingTarget checks the live authority and provider decode
+// against a frozen target after that target has been selected.
 func DecodeFrozenVideoRoutingTarget(ctx context.Context, snapshot *VideoRoutingSnapshot, index int, group, operation string, userID int, frozenChannel ...*model.Channel) (MixedVideoCandidate, []byte, string, error) {
+	return frozenVideoRoutingTarget(ctx, snapshot, index, group, operation, userID, true, frozenChannel...)
+}
+
+func frozenVideoRoutingTarget(ctx context.Context, snapshot *VideoRoutingSnapshot, index int, group, operation string, userID int, decode bool, frozenChannel ...*model.Channel) (MixedVideoCandidate, []byte, string, error) {
 	if snapshot == nil || index < 0 || index >= len(snapshot.Targets) {
 		return MixedVideoCandidate{}, nil, "", errors.New("conditional video target snapshot is unavailable")
 	}
@@ -174,7 +184,15 @@ func DecodeFrozenVideoRoutingTarget(ctx context.Context, snapshot *VideoRoutingS
 	if target.Reason != "" || target.UpstreamModel == "" {
 		return MixedVideoCandidate{}, nil, "", errors.New("conditional video target was unavailable at admission")
 	}
-	candidate, body, ct, err := DecodeVideoRoutingTarget(ctx, target.Target, group, operation, snapshot.SourceBody, snapshot.SourceContentType, userID, frozenChannel...)
+	var candidate MixedVideoCandidate
+	var body []byte
+	var ct string
+	var err error
+	if decode {
+		candidate, body, ct, err = DecodeVideoRoutingTarget(ctx, target.Target, group, operation, snapshot.SourceBody, snapshot.SourceContentType, userID, frozenChannel...)
+	} else {
+		candidate, body, ct, err = InspectVideoRoutingTarget(ctx, target.Target, group, operation, snapshot.SourceBody, snapshot.SourceContentType, userID, frozenChannel...)
+	}
 	if err != nil {
 		return candidate, nil, "", err
 	}
@@ -286,7 +304,7 @@ func ConditionalVideoRetryCandidates(ctx context.Context, job model.AsyncMediaJo
 			}
 		}
 		for index := max(0, start); index < end; index++ {
-			candidate, _, _, err := DecodeFrozenVideoRoutingTarget(ctx, snapshot, index, job.Group, request.Operation, job.UserId, request.frozenVideoMappingChannel())
+			candidate, _, _, err := InspectFrozenVideoRoutingTarget(ctx, snapshot, index, job.Group, request.Operation, job.UserId, request.frozenVideoMappingChannel())
 			if err != nil || !videoRoutingRetryAllowed(candidate.Channel, request, candidate) {
 				continue
 			}
@@ -308,7 +326,7 @@ func ConditionalVideoRetryCandidates(ctx context.Context, job model.AsyncMediaJo
 		if ok, _ := model.ChannelSatisfiesFilters(&channel, job.Model, snapshot.ChannelFilters()); !ok {
 			continue
 		}
-		candidate, err := request.decodeMixedVideoRetryCandidate(ctx, channel, job.Model, snapshot.SourceBody, snapshot.SourceContentType, capability.VideoOverrides, job.UserId)
+		candidate, err := request.inspectMixedVideoRetryCandidate(channel, job.Model, snapshot.SourceBody, snapshot.SourceContentType, capability.VideoOverrides)
 		if err == nil {
 			err = snapshot.ValidateImageMaterials(snapshot.SourceBody, snapshot.SourceContentType, request.Operation, candidate)
 		}

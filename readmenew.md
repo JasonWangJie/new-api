@@ -1,5 +1,13 @@
 # new-api 补充说明与功能索引
 
+## 异步视频候选能力校验（2026-12-02，本地修改，未发布）
+
+异步视频候选根据宿主保存的渠道映射、视频能力 profile、请求参数、策略与渠道约束形成，渠道池权重在此候选集上计算。选定渠道后才执行该插件的 `decodeRequest`，用于规范化上游请求和确认供应商协议支持。插件 decoder 不负责筛选、改变候选权重或自动换选渠道。任务插件 API v1 现向选中视频 decoder 提供该渠道的 `videoProfile` 与 `upstreamModel`。 [视频路由说明](wiki/05-异步视频与统一媒体任务.md#host-owned-video-channel-eligibility-20261202) · [Drama 接入说明](wiki/11-视频接入配置与注意事项.md#host-owned-video-channel-eligibility-20261202) · [2026 年 12 月台账](wiki/17-2026年12月代码变更台账.md#async-video-host-owned-candidates-20261202)
+
+## 异步视频候选能力校验（2026-12-02，本地修改，未发布）
+
+异步视频候选根据宿主保存的渠道映射、视频能力 profile、请求参数、策略与渠道约束形成，渠道池权重在此候选集上计算。选定渠道后才执行该插件的 `decodeRequest`，用于规范化上游请求和确认供应商协议支持。插件 decoder 不负责筛选、改变候选权重或自动换选渠道。任务插件 API v1 现向选中视频 decoder 提供该渠道的 `videoProfile` 与 `upstreamModel`。 [视频路由说明](wiki/05-异步视频与统一媒体任务.md#host-owned-video-channel-eligibility-20261202) · [Drama 接入说明](wiki/11-视频接入配置与注意事项.md#host-owned-video-channel-eligibility-20261202) · [2026 年 12 月台账](wiki/17-2026年12月代码变更台账.md#async-video-host-owned-candidates-20261202)
+
 ## 大飞扬 Drama 成片优先从直链下载（2026-11-30，站点插件已热更新）
 
 大飞扬 Drama 视频生成完成后，网关优先使用供应商轮询结果中符合要求的 HTTPS 成片直链，匿名下载并按现有流程校验和保存。无可用直链时，沿用带渠道鉴权的上游 `/content` 接口。客户端继续通过本站任务结果入口获取成片。 [异步视频说明](wiki/05-异步视频与统一媒体任务.md#drama-direct-download-20261130) · [本月台账](wiki/14-2026年11月代码变更台账.md#drama-direct-download-20261130)

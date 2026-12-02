@@ -218,7 +218,7 @@ func videoRetryCandidateChannels(ctx context.Context, job model.AsyncMediaJob, r
 			if len(ImageChannelAccounts(channel, ImageAccountRouting{})) == 0 {
 				return true
 			}
-			candidate, err := request.decodeMixedVideoRetryCandidate(ctx, channel, job.Model, request.Body, request.ContentType, capability.VideoOverrides, job.UserId)
+			candidate, err := request.inspectMixedVideoRetryCandidate(channel, job.Model, request.Body, request.ContentType, capability.VideoOverrides)
 			if err != nil {
 				return true
 			}

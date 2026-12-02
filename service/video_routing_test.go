@@ -166,7 +166,7 @@ func TestVideoRoutingTargetChecksLivePermissionsAndCapability(t *testing.T) {
 	}{
 		{name: "wrong group", group: "other", body: string(body), target: target, failure: "model or group"},
 		{name: "unadvertised mapped model", group: "default", body: string(body), target: model.VideoRoutingTarget{ChannelID: channel.Id, Model: "seedance2.5-E"}, failure: "model or group"},
-		{name: "duration outside target capability", group: "default", body: `{"model":"seedance2.5-A","prompt":"test","seconds":31,"resolution":"480p"}`, target: target, failure: "seconds must be between"},
+		{name: "duration outside target capability", group: "default", body: `{"model":"seedance2.5-A","prompt":"test","seconds":31,"resolution":"480p"}`, target: target, failure: "video duration is outside the enabled capability"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, _, err := DecodeVideoRoutingTarget(t.Context(), tc.target, tc.group, "create", []byte(tc.body), "application/json", task.UserId)

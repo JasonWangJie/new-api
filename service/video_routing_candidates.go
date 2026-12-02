@@ -9,10 +9,19 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
-// DecodeVideoRoutingTarget validates an explicitly configured execution target.
-// Its model is a configured channel alias, independently of the public model's
-// ordinary pool; authorization of that public model remains with admission.
+// InspectVideoRoutingTarget validates an explicitly configured target using
+// host-owned channel mappings and saved video capabilities only.
+func InspectVideoRoutingTarget(ctx context.Context, target model.VideoRoutingTarget, group, operation string, sourceRaw []byte, sourceContentType string, userID int, frozenChannel ...*model.Channel) (MixedVideoCandidate, []byte, string, error) {
+	return videoRoutingTarget(ctx, target, group, operation, sourceRaw, sourceContentType, userID, false, frozenChannel...)
+}
+
+// DecodeVideoRoutingTarget performs the selected target's provider decoding
+// after host-side target eligibility has been established.
 func DecodeVideoRoutingTarget(ctx context.Context, target model.VideoRoutingTarget, group, operation string, sourceRaw []byte, sourceContentType string, userID int, frozenChannel ...*model.Channel) (MixedVideoCandidate, []byte, string, error) {
+	return videoRoutingTarget(ctx, target, group, operation, sourceRaw, sourceContentType, userID, true, frozenChannel...)
+}
+
+func videoRoutingTarget(ctx context.Context, target model.VideoRoutingTarget, group, operation string, sourceRaw []byte, sourceContentType string, userID int, decode bool, frozenChannel ...*model.Channel) (MixedVideoCandidate, []byte, string, error) {
 	var empty MixedVideoCandidate
 	var channel model.Channel
 	if target.ChannelID <= 0 || target.Model == "" || group == "" {
@@ -43,7 +52,12 @@ func DecodeVideoRoutingTarget(ctx context.Context, target model.VideoRoutingTarg
 	if err != nil {
 		return empty, nil, "", err
 	}
-	candidate, err := DecodeMixedVideoCandidate(ctx, channel, target.Model, operation, raw, VideoModelOverrides{}, userID, contentType)
+	var candidate MixedVideoCandidate
+	if decode {
+		candidate, err = DecodeMixedVideoCandidate(ctx, channel, target.Model, operation, raw, VideoModelOverrides{}, userID, contentType)
+	} else {
+		candidate, err = InspectMixedVideoCandidate(channel, target.Model, operation, raw, VideoModelOverrides{}, contentType)
+	}
 	if err != nil {
 		return empty, nil, "", err
 	}

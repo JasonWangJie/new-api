@@ -286,16 +286,50 @@ func FilterAsyncVideoProvider(c *gin.Context) {
 
 func asyncVideoCapabilityRequest(c *gin.Context) (map[string]any, []map[string]any, string, string, error) {
 	requestValue, exists := c.Get("task_request")
-	if !exists {
-		return nil, nil, "", "", errors.New("video request is unavailable")
-	}
-	requestData, err := common.Marshal(requestValue)
-	if err != nil {
-		return nil, nil, "", "", err
-	}
-	request := make(map[string]any)
-	if err := common.Unmarshal(requestData, &request); err != nil {
-		return nil, nil, "", "", err
+	var request map[string]any
+	var requestData []byte
+	var err error
+	var routeRequest pluginruntime.RouteRequestContext
+	if exists {
+		requestData, err = common.Marshal(requestValue)
+		if err != nil {
+			return nil, nil, "", "", err
+		}
+		request = make(map[string]any)
+		if err := common.Unmarshal(requestData, &request); err != nil {
+			return nil, nil, "", "", err
+		}
+	} else {
+		storage, err := common.GetBodyStorage(c)
+		if err != nil {
+			return nil, nil, "", "", errors.New("video request is unavailable")
+		}
+		raw, err := storage.Bytes()
+		if err != nil {
+			return nil, nil, "", "", err
+		}
+		operation := c.GetString("async_media_operation")
+		routeRequest, request, err = service.MixedVideoRequestContext(raw, c.GetHeader("Content-Type"), operation)
+		if err != nil {
+			return nil, nil, "", "", err
+		}
+		requestData, err = common.Marshal(request)
+		if err != nil {
+			return nil, nil, "", "", err
+		}
+		routeRequest.RequestBody = request
+		pinnedValue, _ := c.Get(pluginruntime.ContextKeyPinnedEndpoint)
+		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok {
+			protocolRequest := pluginruntime.ProtocolRequestContext{
+				RouteRequestContext: routeRequest,
+				Protocol:            pinned.Protocol,
+				Operation:           pinned.Operation.Name,
+				Model:               pinned.Model,
+				UpstreamModel:       pinned.MappedModel,
+			}
+			c.Set(pluginruntime.ContextKeyRouteRequest, routeRequest)
+			c.Set(pluginruntime.ContextKeyProtocolRequest, protocolRequest)
+		}
 	}
 	var parameters struct {
 		Size       string `json:"size"`
@@ -326,11 +360,10 @@ func asyncVideoCapabilityRequest(c *gin.Context) (map[string]any, []map[string]a
 	}
 	action := c.GetString("task_action")
 	if action == "" {
-		action = "text_to_video"
-		if request["image"] != nil || request["input_reference"] != nil || len(files) > 0 {
-			action = "image_to_video"
-		}
+		action = service.InferVideoRequestAction(c.GetString("async_media_operation"), request, files)
 	}
+	c.Set("async_video_original_body", request)
+	c.Set("async_video_original_files", files)
 	return request, files, action, resolution, nil
 }
 
@@ -367,23 +400,23 @@ func RouteAsyncVideo(c *gin.Context) {
 		return
 	}
 	type choice struct {
-		channel model.Channel
-		group   string
-		binding pluginruntime.ProtocolBinding
-		weight  int
+		channel  model.Channel
+		group    string
+		binding  pluginruntime.ProtocolBinding
+		upstream string
+		profile  pluginruntime.VideoProfile
+		weight   int
 	}
 	choices := make([]choice, 0)
-	videoRequest, videoFiles, videoAction, videoResolution, err := asyncVideoCapabilityRequest(c)
+	videoRequest, videoFiles, _, videoResolution, err := asyncVideoCapabilityRequest(c)
 	if err != nil {
 		AsyncImagePublicError(c, 400, "invalid_request", err.Error())
 		c.Abort()
 		return
 	}
 	resolution := service.VideoPoolResolution(videoResolution)
-	constraints.AddFilter(service.ConfiguredTaskVideoFilter(c))
 	forced, hasForced, _ := constraints.ResolvedPin()
 	var capabilityErr error
-	var referenceResolutionRejected bool
 	for _, binding := range pinned.Candidates {
 		if binding.Plugin == nil || binding.Protocol != "openai_video" {
 			continue
@@ -397,17 +430,6 @@ func RouteAsyncVideo(c *gin.Context) {
 		capability, selected := service.VideoPolicyCapability(catalog, pinned.Model)
 		if policy.Id != 0 && (!policy.Enabled || !policy.AsyncEnabled || !selected) {
 			continue
-		}
-		if !kitdto.PresetTaskVideoPlugin(provider) {
-			profile, profileErr := service.EffectiveVideoProfile(binding, pinned.Model, capability.VideoOverrides)
-			if profileErr != nil {
-				capabilityErr = profileErr
-				continue
-			}
-			if profileErr := service.ValidateVideoProfileRequest(profile, videoAction, videoRequest, videoFiles); profileErr != nil {
-				capabilityErr = profileErr
-				continue
-			}
 		}
 		groups := []string{policy.Group}
 		if policy.Group == "auto" {
@@ -456,47 +478,34 @@ func RouteAsyncVideo(c *gin.Context) {
 					continue
 				}
 				selectedBinding.Plugin = selectedPlugin
+				upstream := pinned.Model
+				if kitdto.ChannelConfiguredTaskVideoPlugin(provider) {
+					upstream, _, err = channel.TaskVideoModelConfig(pinned.Model)
+				} else {
+					upstream, err = service.ResolveImageChannelUpstreamModel(channel, pinned.Model)
+				}
+				if err != nil {
+					capabilityErr = err
+					continue
+				}
+				selectedBinding.Model = upstream
+				profile, err := service.EffectiveVideoProfile(selectedBinding, pinned.Model, capability.VideoOverrides)
+				if err != nil {
+					capabilityErr = err
+					continue
+				}
+				action, err := service.VideoRequestAction(profile, c.GetString("async_media_operation"), videoRequest, videoFiles, provider, upstream)
+				if err != nil {
+					capabilityErr = err
+					continue
+				}
+				selectedResolution := service.VideoRequestResolution(profile, action, videoRequest)
 				candidatePools := pools
-				if kitdto.PresetTaskVideoPlugin(provider) {
-					// A public alias can resolve to different model semantics and
-					// defaults. Apply policy limits after resolving this channel.
-					profile, err := service.EffectiveVideoProfile(selectedBinding, pinned.Model, capability.VideoOverrides)
-					if err != nil {
-						capabilityErr = err
-						continue
-					}
-					upstream, _, err := channel.TaskVideoModelConfig(pinned.Model)
-					if err != nil {
-						capabilityErr = err
-						continue
-					}
-					value, _ := c.Get(pluginruntime.ContextKeyProtocolRequest)
-					request, valid := value.(pluginruntime.ProtocolRequestContext)
-					if !valid {
-						continue
-					}
-					request.UpstreamModel = upstream
-					decoded, err := binding.Plugin.Engine.CallPath(context.WithoutCancel(c.Request.Context()), "protocols", []string{"openai_video", "decodeRequest"}, request.JSValue())
-					intent, valid := decoded.(map[string]any)
-					if err != nil || !valid {
-						if service.IsVideoReferenceResolutionError(err) {
-							referenceResolutionRejected = true
-						}
-						continue
-					}
-					action, _ := intent["action"].(string)
-					if err := service.ValidateVideoProfileRequest(profile, action, intent["requestBody"], videoFiles); err != nil {
-						capabilityErr = err
-						continue
-					}
-					body, _ := intent["requestBody"].(map[string]any)
-					resolvedResolution, _ := body["resolution"].(string)
-					if selectedResolution := service.VideoPoolResolution(resolvedResolution); selectedResolution != resolution {
-						candidatePools = nil
-						if err := model.DB.WithContext(c.Request.Context()).Where("binding_key = ?", service.ImagePoolBindingKey(poolPolicy, pinned.Model, selectedResolution)).Find(&candidatePools).Error; err != nil {
-							c.AbortWithStatus(503)
-							return
-						}
+				if service.VideoPoolResolution(selectedResolution) != resolution {
+					candidatePools = nil
+					if err := model.DB.WithContext(c.Request.Context()).Where("binding_key = ?", service.ImagePoolBindingKey(poolPolicy, pinned.Model, service.VideoPoolResolution(selectedResolution))).Find(&candidatePools).Error; err != nil {
+						c.AbortWithStatus(503)
+						return
 					}
 				}
 				// Automatic video routing retains its minimum global weight of one.
@@ -509,16 +518,11 @@ func RouteAsyncVideo(c *gin.Context) {
 					service.ApplyMediaChannelPoolWeight(&channel, candidatePools[index].Priority)
 					weight = channel.GetWeight()
 				}
-				choices = append(choices, choice{channel: channel, group: group, binding: selectedBinding, weight: weight})
+				choices = append(choices, choice{channel: channel, group: group, binding: selectedBinding, upstream: upstream, profile: profile, weight: weight})
 			}
 		}
 	}
 	if len(choices) == 0 {
-		if referenceResolutionRejected {
-			AsyncImagePublicError(c, 400, "invalid_request", service.VideoReferenceResolutionErrorMessage)
-			c.Abort()
-			return
-		}
 		if capabilityErr != nil {
 			AsyncImagePublicError(c, 400, "invalid_request", capabilityErr.Error())
 			c.Abort()
@@ -544,7 +548,18 @@ func RouteAsyncVideo(c *gin.Context) {
 		return
 	}
 	selected := choices[index]
+	c.Set("async_video_channel_selected", true)
 	pinned.Candidates, pinned.Plugin, pinned.Protocol, pinned.Operation = []pluginruntime.ProtocolBinding{selected.binding}, selected.binding.Plugin, selected.binding.Protocol, selected.binding.Operation
+	pinned.MappedModel = selected.upstream
+	profile := pluginruntime.CloneVideoProfile(selected.profile)
+	c.Set("task_plugin_video_profile", profile)
+	if value, exists := c.Get(pluginruntime.ContextKeyProtocolRequest); exists {
+		if request, ok := value.(pluginruntime.ProtocolRequestContext); ok {
+			request.UpstreamModel = selected.upstream
+			request.VideoProfile = &profile
+			c.Set(pluginruntime.ContextKeyProtocolRequest, request)
+		}
+	}
 	c.Set(pluginruntime.ContextKeyPinnedEndpoint, pinned)
 	c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: pinned.Generation, Plugin: pinned.Plugin})
 	c.Set("expected_task_plugin_key", selected.binding.Plugin.Meta.Key)
@@ -798,7 +813,18 @@ func executeAsyncVideoAttempt(ctx context.Context, job model.AsyncMediaJob, requ
 	if !validOperation {
 		return errors.New("encrypted video operation is invalid")
 	}
-	handler := []gin.HandlerFunc{middleware.BodyStorageCleanup(), authenticate, func(c *gin.Context) { pinAsyncVideoWorker(c, job, request) }, func(c *gin.Context) { c.Set("async_media_provider", job.Provider); FilterAsyncVideoProvider(c) }, middleware.PrepareTaskPluginEndpoint(), func(c *gin.Context) {
+	handler := []gin.HandlerFunc{middleware.BodyStorageCleanup(), authenticate, func(c *gin.Context) { pinAsyncVideoWorker(c, job, request) }, func(c *gin.Context) { c.Set("async_media_provider", job.Provider); FilterAsyncVideoProvider(c) }, func(c *gin.Context) {
+		view, body, err := service.MixedVideoRequestContext(request.Body, request.ContentType, request.Operation)
+		if err != nil {
+			executionErr = errors.New("video parameters are unavailable")
+			c.Abort()
+			return
+		}
+		c.Set("async_video_original_body", body)
+		c.Set("async_video_original_files", view.Files)
+		c.Set("async_video_channel_selected", true)
+		c.Next()
+	}, middleware.PrepareTaskPluginEndpoint(), func(c *gin.Context) {
 		value, _ := c.Get(pluginruntime.ContextKeyPinnedPlugin)
 		pinned, ok := value.(pluginruntime.PinnedPlugin)
 		endpointValue, _ := c.Get(pluginruntime.ContextKeyPinnedEndpoint)
@@ -1286,7 +1312,9 @@ func (retry *asyncVideoSubmissionRetry) submit(c *gin.Context, info *relaycommon
 				if err != nil {
 					return nil, service.TaskErrorWrapperLocal(err, "plugin_request_invalid", 400)
 				}
-				c.Set(pluginruntime.ContextKeyProtocolRequest, pluginruntime.ProtocolRequestContext{RouteRequestContext: view, Protocol: decoded.Binding.Protocol, Operation: decoded.Binding.Operation.Name, Model: job.Model, UpstreamModel: decoded.UpstreamModel})
+				profile := pluginruntime.CloneVideoProfile(decoded.Profile)
+				c.Set("task_plugin_video_profile", profile)
+				c.Set(pluginruntime.ContextKeyProtocolRequest, pluginruntime.ProtocolRequestContext{RouteRequestContext: view, Protocol: decoded.Binding.Protocol, Operation: decoded.Binding.Operation.Name, Model: job.Model, UpstreamModel: decoded.UpstreamModel, VideoProfile: &profile})
 				c.Set(pluginruntime.ContextKeyRouteRequest, view)
 				c.Set("task_request", decoded.Intent["requestBody"])
 				c.Set("task_action", decoded.Intent["action"])

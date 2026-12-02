@@ -95,21 +95,43 @@ func MixedVideoValidationDimensions(body map[string]any, plugin, upstream string
 }
 
 func (request AsyncVideoRequest) decodeMixedVideoRetryCandidate(ctx context.Context, channel model.Channel, publicModel string, raw []byte, contentType string, overrides VideoModelOverrides, userID int) (MixedVideoCandidate, error) {
-	sameMapping := request.ResolutionMapping != nil && request.Channel.Id == channel.Id
-	if sameMapping {
-		if !sameVideoMappingOrigin(channel, request.Channel) {
-			return MixedVideoCandidate{}, errors.New("mixed video retry channel origin changed")
-		}
-		// Keep the accepted configuration and the retry policy's live account.
-		frozen := request.Channel
-		frozen.Key, frozen.Keys, frozen.ChannelInfo = channel.Key, channel.Keys, channel.ChannelInfo
-		channel = frozen
+	var sameMapping bool
+	var err error
+	channel, sameMapping, err = request.mixedVideoRetryChannel(channel)
+	if err != nil {
+		return MixedVideoCandidate{}, err
 	}
 	candidate, err := DecodeMixedVideoCandidate(ctx, channel, publicModel, request.Operation, raw, overrides, userID, contentType)
 	if err == nil && sameMapping && (!request.ValidateMixedVideoMapping(candidate) || candidate.Binding.Plugin.Engine.SourceFingerprint() != request.PluginHash) {
 		return MixedVideoCandidate{}, errors.New("mixed video retry mapping or plugin changed")
 	}
 	return candidate, err
+}
+
+func (request AsyncVideoRequest) inspectMixedVideoRetryCandidate(channel model.Channel, publicModel string, raw []byte, contentType string, overrides VideoModelOverrides) (MixedVideoCandidate, error) {
+	channel, sameMapping, err := request.mixedVideoRetryChannel(channel)
+	if err != nil {
+		return MixedVideoCandidate{}, err
+	}
+	candidate, err := InspectMixedVideoCandidate(channel, publicModel, request.Operation, raw, overrides, contentType)
+	if err == nil && sameMapping && !request.ValidateMixedVideoMapping(candidate) {
+		return MixedVideoCandidate{}, errors.New("mixed video retry mapping changed")
+	}
+	return candidate, err
+}
+
+func (request AsyncVideoRequest) mixedVideoRetryChannel(channel model.Channel) (model.Channel, bool, error) {
+	sameMapping := request.ResolutionMapping != nil && request.Channel.Id == channel.Id
+	if !sameMapping {
+		return channel, false, nil
+	}
+	if !sameVideoMappingOrigin(channel, request.Channel) {
+		return channel, false, errors.New("mixed video retry channel origin changed")
+	}
+	// Keep the accepted configuration and the retry policy's live account.
+	frozen := request.Channel
+	frozen.Key, frozen.Keys, frozen.ChannelInfo = channel.Key, channel.Keys, channel.ChannelInfo
+	return frozen, true, nil
 }
 
 func sameVideoMappingOrigin(live, frozen model.Channel) bool {

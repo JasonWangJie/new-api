@@ -60,14 +60,11 @@ func routeConditionalVideo(c *gin.Context, token model.Token, policy model.Image
 			if retest.channelID > 0 && channel.Id != retest.channelID {
 				continue
 			}
-			candidate, decodeErr := service.DecodeMixedVideoCandidate(c.Request.Context(), channel, route.Model, route.Operation, raw, capability.VideoOverrides, token.UserId, contentType)
-			if decodeErr != nil {
+			candidate, inspectErr := service.InspectMixedVideoCandidate(channel, route.Model, route.Operation, raw, capability.VideoOverrides, contentType)
+			if inspectErr != nil {
 				continue
 			}
 			mode, _ := candidate.Intent["action"].(string)
-			if mode == "" {
-				mode = "text_to_video"
-			}
 			inputs := candidate.Binding.Plugin.Meta.VideoRetryInputs
 			images := service.VideoRoutingImageInventory(body, view.Files, inputs)
 			if _, found := sourceModes[group]; !found {

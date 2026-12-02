@@ -40,6 +40,7 @@ type MixedVideoCandidate struct {
 	Channel           model.Channel
 	Binding           jsplugin.ProtocolBinding
 	UpstreamModel     string
+	Profile           jsplugin.VideoProfile
 	Intent            map[string]any
 	ResolutionMapping *MixedVideoResolutionMapping
 }
@@ -338,6 +339,104 @@ func MixedVideoPublicFacts(body map[string]any, operation string, files []map[st
 	return facts, nil
 }
 
+// InferVideoRequestAction derives the canonical mode from standard video
+// fields for contexts that need an action before a channel profile is loaded.
+func InferVideoRequestAction(operation string, body map[string]any, files []map[string]any) string {
+	if operation == "edit" {
+		return "edit_video"
+	}
+	if operation == "extend" {
+		return "extend_video"
+	}
+	projected := mixedVideoMediaAliases(body)
+	metadata, _ := projected["metadata"].(map[string]any)
+	counts := videoInputCounts(projected, metadata, files)
+	switch {
+	case counts["last_frame"] > 0:
+		return "first_last_frame"
+	case counts["reference_videos"] > 0 || counts["reference_audios"] > 0 || counts["reference_images"] > 0:
+		return "reference_to_video"
+	case counts["image"] > 0 || counts["reference_images"] > 0:
+		return "image_to_video"
+	default:
+		return "text_to_video"
+	}
+}
+
+func VideoRequestResolution(profile jsplugin.VideoProfile, action string, body map[string]any) string {
+	metadata, _ := body["metadata"].(map[string]any)
+	resolution := videoStringValue(body, metadata, "resolution")
+	if resolution == "" {
+		resolution = NormalizeVideoResolution(videoStringValue(body, metadata, "size"))
+	}
+	if resolution != "" {
+		return resolution
+	}
+	modeIndex := slices.IndexFunc(profile.Modes, func(mode jsplugin.VideoModeProfile) bool { return mode.Name == action })
+	if modeIndex < 0 {
+		return ""
+	}
+	return profile.Modes[modeIndex].DefaultResolution
+}
+
+// VideoRequestAction resolves the host-level mode from the request shape and
+// the saved capability profile. Plugin decoders are not consulted while the
+// host builds or weights a candidate set.
+func VideoRequestAction(profile jsplugin.VideoProfile, operation string, body map[string]any, files []map[string]any, modelIdentity ...string) (string, error) {
+	if operation == "edit" {
+		return "edit_video", nil
+	}
+	if operation == "extend" {
+		return "extend_video", nil
+	}
+	projected := mixedVideoMediaAliases(body)
+	if len(modelIdentity) == 2 {
+		if model.IsMiniMaxH3VideoModel(modelIdentity[0], modelIdentity[1]) && slices.ContainsFunc(profile.Modes, func(mode jsplugin.VideoModeProfile) bool { return slices.Contains(mode.Resolutions, "768p") }) {
+			if resolution, ok := projected["resolution"].(string); ok && strings.EqualFold(resolution, "720p") {
+				projected = maps.Clone(projected)
+				projected["resolution"] = "768p"
+			}
+			if metadata, ok := projected["metadata"].(map[string]any); ok {
+				if resolution, ok := metadata["resolution"].(string); ok && strings.EqualFold(resolution, "720p") {
+					metadata = maps.Clone(metadata)
+					metadata["resolution"] = "768p"
+					projected["metadata"] = metadata
+				}
+			}
+		} else {
+			projected = MixedVideoValidationDimensions(projected, modelIdentity[0], modelIdentity[1])
+		}
+	}
+	metadata, _ := projected["metadata"].(map[string]any)
+	counts := videoInputCounts(projected, metadata, files)
+	actions := []string{"text_to_video", "image_to_video", "reference_to_video", "first_last_frame"}
+	switch {
+	case counts["last_frame"] > 0:
+		actions = []string{"first_last_frame", "reference_to_video", "image_to_video", "text_to_video"}
+	case counts["reference_videos"] > 0 || counts["reference_audios"] > 0 || counts["reference_images"] > 1:
+		actions = []string{"reference_to_video", "first_last_frame", "image_to_video", "text_to_video"}
+	case counts["image"] > 0 || counts["reference_images"] > 0:
+		actions = []string{"image_to_video", "reference_to_video", "first_last_frame", "text_to_video"}
+	}
+	var lastErr error
+	for _, action := range actions {
+		modeIndex := slices.IndexFunc(profile.Modes, func(mode jsplugin.VideoModeProfile) bool { return mode.Name == action })
+		if modeIndex < 0 {
+			continue
+		}
+		request := any(mixedVideoValidationBody(profile.Modes[modeIndex], projected, nil, files))
+		if err := ValidateVideoProfileRequest(profile, action, request, files); err == nil {
+			return action, nil
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", errors.New("video mode is not enabled for the requested input")
+}
+
 // Tianyue's native per-operation request uses duration=1 as a billing unit;
 // video_duration remains the output seconds. Candidate admission separately
 // restricts this native combination to the matching Tianyue billing mode.
@@ -545,128 +644,185 @@ func mixedVideoAspectRatio(body, metadata map[string]any, profiles ...jsplugin.V
 	return ratio, supplied, nil
 }
 
-// DecodeMixedVideoCandidate runs each member's decoder against its own mapping.
-// Returned objects belong to this call and are never reused by another plugin.
-func DecodeMixedVideoCandidate(ctx context.Context, channel model.Channel, publicModel, operation string, raw []byte, overrides VideoModelOverrides, userID int, contentTypes ...string) (MixedVideoCandidate, error) {
-	var candidate MixedVideoCandidate
-	contentType := "application/json"
-	if len(contentTypes) > 0 {
-		contentType = contentTypes[0]
-	}
+type mixedVideoCandidateAdmission struct {
+	candidate MixedVideoCandidate
+	view      jsplugin.RouteRequestContext
+	body      map[string]any
+	profile   jsplugin.VideoProfile
+	operation string
+	action    string
+}
+
+func inspectMixedVideoCandidate(channel model.Channel, publicModel, operation string, raw []byte, overrides VideoModelOverrides, contentType string) (mixedVideoCandidateAdmission, error) {
+	var admission mixedVideoCandidateAdmission
 	view, body, err := MixedVideoRequestContext(raw, contentType, operation)
 	if err != nil {
-		return candidate, err
+		return admission, err
 	}
 	if body["model"] != publicModel {
-		return candidate, errors.New("mixed video public model changed")
+		return admission, errors.New("mixed video public model changed")
 	}
 	tier := ""
 	mapped := (operation == "" || operation == "create") && len(channel.GetSetting().VideoResolutionModelMapping[publicModel]) > 0
 	if mapped {
 		tier = mixedVideoMappingTier(body)
 		if tier == "" {
-			return candidate, errors.New("an explicit video resolution is required for model mapping")
+			return admission, errors.New("an explicit video resolution is required for model mapping")
 		}
 	}
 	binding, upstream, err := MixedVideoChannelBinding(channel, publicModel, operation, tier)
 	if err != nil {
-		return candidate, err
+		return admission, err
 	}
 	profile, err := EffectiveMixedVideoExecutionProfile(binding, publicModel, upstream, tier, overrides)
 	if err != nil {
-		return candidate, err
+		return admission, err
 	}
 	if _, err := MixedVideoPublicFacts(body, operation, view.Files, profile); err != nil {
-		return candidate, err
+		return admission, err
 	}
 	if mixedVideoDurationUnitControl(body) && (binding.Plugin.Meta.Key != "tianyue" || strings.HasSuffix(upstream, "-se")) {
-		return candidate, errors.New("native duration unit requires a Tianyue per-operation channel")
+		return admission, errors.New("native duration unit requires a Tianyue per-operation channel")
 	}
 	if mixedVideoAccountReference(body) {
-		return candidate, errors.New("account-bound video assets require an explicit provider and channel")
+		return admission, errors.New("account-bound video assets require an explicit provider and channel")
 	}
-	request := jsplugin.ProtocolRequestContext{RouteRequestContext: view, Protocol: binding.Protocol, Operation: binding.Operation.Name, Model: publicModel, UpstreamModel: upstream}
+	action, err := VideoRequestAction(profile, operation, body, view.Files, binding.Plugin.Meta.Key, upstream)
+	if err != nil {
+		return admission, err
+	}
+	modeIndex := slices.IndexFunc(profile.Modes, func(mode jsplugin.VideoModeProfile) bool { return mode.Name == action })
+	validationBody := MixedVideoValidationDimensions(mixedVideoValidationBody(profile.Modes[modeIndex], body, nil, view.Files), binding.Plugin.Meta.Key, upstream)
+	if err := ValidateVideoProfileRequest(profile, action, validationBody, view.Files); err != nil {
+		return admission, err
+	}
+	candidate := MixedVideoCandidate{Channel: channel, Binding: binding, UpstreamModel: upstream, Intent: map[string]any{
+		"kind": "submit", "model": publicModel, "action": action, "requestBody": body,
+	}, Profile: profile}
+	if mapped {
+		candidate.ResolutionMapping = newMixedVideoResolutionMapping(channel, tier, upstream)
+	}
+	return mixedVideoCandidateAdmission{candidate: candidate, view: view, body: body, profile: profile, operation: operation, action: action}, nil
+}
+
+// InspectMixedVideoCandidate applies host-owned mapping and capability checks
+// without invoking JavaScript. Use it while building channel eligibility or
+// comparing channel weights.
+func InspectMixedVideoCandidate(channel model.Channel, publicModel, operation string, raw []byte, overrides VideoModelOverrides, contentTypes ...string) (MixedVideoCandidate, error) {
+	contentType := "application/json"
+	if len(contentTypes) > 0 {
+		contentType = contentTypes[0]
+	}
+	admission, err := inspectMixedVideoCandidate(channel, publicModel, operation, raw, overrides, contentType)
+	return admission.candidate, err
+}
+
+// DecodeMixedVideoCandidate validates host-owned eligibility, then asks the
+// selected channel's plugin to produce its provider-native request.
+func DecodeMixedVideoCandidate(ctx context.Context, channel model.Channel, publicModel, operation string, raw []byte, overrides VideoModelOverrides, userID int, contentTypes ...string) (MixedVideoCandidate, error) {
+	contentType := "application/json"
+	if len(contentTypes) > 0 {
+		contentType = contentTypes[0]
+	}
+	admission, err := inspectMixedVideoCandidate(channel, publicModel, operation, raw, overrides, contentType)
+	if err != nil {
+		return MixedVideoCandidate{}, err
+	}
+	candidate := admission.candidate
+	binding, upstream := candidate.Binding, candidate.UpstreamModel
+	profile := jsplugin.CloneVideoProfile(admission.profile)
+	request := jsplugin.ProtocolRequestContext{RouteRequestContext: admission.view, Protocol: binding.Protocol, Operation: binding.Operation.Name, Model: publicModel, UpstreamModel: upstream, VideoProfile: &profile}
 	value, err := binding.Plugin.Engine.CallPathWithAdmissionTimeout(ctx, jsplugin.DefaultCallTimeout, "protocols", []string{binding.Protocol, "decodeRequest"}, request.JSValue())
 	if err != nil {
-		return candidate, err
+		return MixedVideoCandidate{}, err
 	}
 	intent, ok := value.(map[string]any)
 	if !ok || intent["kind"] != "submit" || intent["model"] != publicModel {
-		return candidate, errors.New("video decoder rejected the public model")
+		return MixedVideoCandidate{}, errors.New("video decoder rejected the public model")
 	}
 	if _, forbidden := intent["renderer"]; forbidden {
-		return candidate, errors.New("video decoder returned an invalid intent")
+		return MixedVideoCandidate{}, errors.New("video decoder returned an invalid intent")
 	}
-	action, _ := intent["action"].(string)
-	if action == "" {
-		action = "text_to_video"
-	}
-	modeIndex := slices.IndexFunc(profile.Modes, func(mode jsplugin.VideoModeProfile) bool { return mode.Name == action })
-	if modeIndex < 0 {
-		return candidate, fmt.Errorf("video mode %q is not enabled", action)
-	}
-	decoded, _ := intent["requestBody"].(map[string]any)
-	decoded = MixedVideoValidationDimensions(decoded, binding.Plugin.Meta.Key, upstream)
-	if err := ValidateVideoProfileRequest(profile, action, mixedVideoValidationBody(profile.Modes[modeIndex], body, decoded, view.Files), view.Files); err != nil {
-		return candidate, err
-	}
-	if normalized, present := intent["requestBody"]; present {
-		if decoded != nil {
-			normalized = decoded
-		}
-		if err := ValidateVideoProfileRequest(profile, action, normalized, view.Files); err != nil {
-			return candidate, err
-		}
-		if normalizedBody, ok := normalized.(map[string]any); ok {
-			if binding.Plugin.Meta.Key == "sora" {
-				// Sora's larger native sizes have no equivalent public resolution;
-				// generic pixel bucketing would incorrectly price them as 720p.
-				size, _ := normalizedBody["size"].(string)
-				if size != "1280x720" && size != "720x1280" {
-					return candidate, errors.New("Sora mixed routing requires a 1280x720 or 720x1280 output size")
-				}
-			}
-			if !maps.Equal(videoMediaInventory(mixedVideoMediaAliases(body), view.Files), videoMediaInventory(normalizedBody, view.Files)) {
-				return candidate, errors.New("video decoder changed the input media identities or counts")
-			}
-			publicFacts, err := MixedVideoPublicFacts(body, operation, view.Files, profile)
-			if err != nil {
-				return candidate, err
-			}
-			decodedFacts, err := MixedVideoPublicFacts(normalizedBody, operation, view.Files, profile)
-			if err != nil {
-				return candidate, err
-			}
-			for _, field := range []string{"seconds", "resolution", "video_input"} {
-				if expected, present := publicFacts[field]; present {
-					if actual, decoded := decodedFacts[field]; decoded && actual != expected {
-						return candidate, fmt.Errorf("video decoder changed the public %s", field)
-					}
-				}
-			}
-		}
+	if err := ValidateMixedVideoDecoderIntent(admission.profile, binding.Plugin.Meta.Key, upstream, publicModel, operation, admission.body, admission.view.Files, intent); err != nil {
+		return MixedVideoCandidate{}, err
 	}
 	if ids, present := intent["originTaskIds"]; present {
 		list, ok := ids.([]any)
 		if !ok {
-			return candidate, errors.New("invalid video origin tasks")
+			return MixedVideoCandidate{}, errors.New("invalid video origin tasks")
 		}
 		for _, value := range list {
 			id, ok := value.(string)
 			if !ok || id == "" {
-				return candidate, errors.New("invalid video origin task")
+				return MixedVideoCandidate{}, errors.New("invalid video origin task")
 			}
 			var origin model.Task
 			if userID <= 0 || model.DB.WithContext(ctx).Where("task_id = ? AND user_id = ? AND channel_id = ? AND platform = ?", id, userID, channel.Id, binding.Plugin.Meta.Key).Take(&origin).Error != nil {
-				return candidate, errors.New("origin video is not available on this channel")
+				return MixedVideoCandidate{}, errors.New("origin video is not available on this channel")
 			}
 		}
 	}
-	candidate = MixedVideoCandidate{Channel: channel, Binding: binding, UpstreamModel: upstream, Intent: intent}
-	if mapped {
-		candidate.ResolutionMapping = newMixedVideoResolutionMapping(channel, tier, upstream)
-	}
+	candidate.Intent = intent
 	return candidate, nil
+}
+
+// ValidateMixedVideoDecoderIntent enforces the selected provider's normalized
+// request against the host profile while preserving billing and media identity.
+func ValidateMixedVideoDecoderIntent(profile jsplugin.VideoProfile, pluginKey, upstream, publicModel, operation string, original map[string]any, files []map[string]any, intent map[string]any) error {
+	if intent["kind"] != "submit" || intent["model"] != publicModel {
+		return errors.New("video decoder rejected the public model")
+	}
+	if _, forbidden := intent["renderer"]; forbidden {
+		return errors.New("video decoder returned an invalid intent")
+	}
+	action, _ := intent["action"].(string)
+	if action == "" {
+		action = InferVideoRequestAction(operation, original, files)
+	}
+	modeIndex := slices.IndexFunc(profile.Modes, func(mode jsplugin.VideoModeProfile) bool { return mode.Name == action })
+	if modeIndex < 0 {
+		return fmt.Errorf("video mode %q is not enabled", action)
+	}
+	normalized, present := intent["requestBody"]
+	if !present {
+		normalized = original
+	}
+	decoded, _ := normalized.(map[string]any)
+	decoded = MixedVideoValidationDimensions(decoded, pluginKey, upstream)
+	if err := ValidateVideoProfileRequest(profile, action, mixedVideoValidationBody(profile.Modes[modeIndex], original, decoded, files), files); err != nil {
+		return err
+	}
+	if err := ValidateVideoProfileRequest(profile, action, decoded, files); err != nil {
+		return err
+	}
+	if present {
+		if pluginKey == "sora" {
+			// Sora's larger native sizes have no equivalent public resolution.
+			size, _ := decoded["size"].(string)
+			if size != "1280x720" && size != "720x1280" {
+				return errors.New("Sora mixed routing requires a 1280x720 or 720x1280 output size")
+			}
+		}
+		if !maps.Equal(videoMediaInventory(mixedVideoMediaAliases(original), files), videoMediaInventory(decoded, files)) {
+			return errors.New("video decoder changed the input media identities or counts")
+		}
+		publicFacts, err := MixedVideoPublicFacts(original, operation, files, profile)
+		if err != nil {
+			return err
+		}
+		decodedFacts, err := MixedVideoPublicFacts(decoded, operation, files, profile)
+		if err != nil {
+			return err
+		}
+		for _, field := range []string{"seconds", "resolution", "video_input"} {
+			if expected, exists := publicFacts[field]; exists {
+				if actual, decoded := decodedFacts[field]; decoded && actual != expected {
+					return fmt.Errorf("video decoder changed the public %s", field)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // MixedVideoRequestContext parses the existing public JSON/multipart formats

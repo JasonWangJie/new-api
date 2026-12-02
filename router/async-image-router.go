@@ -158,7 +158,7 @@ func registerAsyncMediaSubmissions(api *gin.RouterGroup) {
 		}
 		videoAuth(c)
 	})
-	api.POST("/videos/generations_async", auth, asyncImageTokenPermissions(false), controller.PrepareAsyncVideo, controller.PinAsyncVideoEndpoint(), controller.FilterAsyncVideoProvider, middleware.PrepareTaskPluginEndpoint(), controller.RouteAsyncVideo, middleware.Distribute(), controller.AcceptAsyncVideo)
-	api.POST("/videos/edits_async", auth, asyncImageTokenPermissions(false), controller.PrepareAsyncVideoEdit, controller.PinAsyncVideoEndpoint(), controller.FilterAsyncVideoProvider, middleware.PrepareTaskPluginEndpoint(), controller.RouteAsyncVideo, middleware.Distribute(), controller.AcceptAsyncVideo)
-	api.POST("/videos/extensions_async", auth, asyncImageTokenPermissions(false), controller.PrepareAsyncVideoExtension, controller.PinAsyncVideoEndpoint(), controller.FilterAsyncVideoProvider, middleware.PrepareTaskPluginEndpoint(), controller.RouteAsyncVideo, middleware.Distribute(), controller.AcceptAsyncVideo)
+	api.POST("/videos/generations_async", auth, asyncImageTokenPermissions(false), controller.PrepareAsyncVideo, controller.PinAsyncVideoEndpoint(), controller.FilterAsyncVideoProvider, controller.RouteAsyncVideo, middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(), controller.AcceptAsyncVideo)
+	api.POST("/videos/edits_async", auth, asyncImageTokenPermissions(false), controller.PrepareAsyncVideoEdit, controller.PinAsyncVideoEndpoint(), controller.FilterAsyncVideoProvider, controller.RouteAsyncVideo, middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(), controller.AcceptAsyncVideo)
+	api.POST("/videos/extensions_async", auth, asyncImageTokenPermissions(false), controller.PrepareAsyncVideoExtension, controller.PinAsyncVideoEndpoint(), controller.FilterAsyncVideoProvider, controller.RouteAsyncVideo, middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(), controller.AcceptAsyncVideo)
 }

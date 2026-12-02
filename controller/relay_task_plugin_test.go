@@ -102,8 +102,10 @@ func TestMixedVideoAdmissionAndCrossPluginRecovery(t *testing.T) {
 	for index, key := range []string{"mixed-first", "mixed-second"} {
 		target := fmt.Sprintf("vendor-model-%d", index)
 		source := fmt.Sprintf(`
+let decoderCalls=0;
 export const meta = {apiVersion:1,key:%q,name:%q,version:"1.0.0",author:{name:"Test"},models:[%q],fetchMode:"per_task",protocols:["openai_video"],videoProfiles:[{models:[%q],modes:[{name:"text_to_video",duration:{values:[5,10],default:%d},resolutions:["720p"],defaultResolution:"720p"},{name:"image_to_video",duration:{values:[5,10],default:%d},resolutions:["720p"],defaultResolution:"720p",inputs:[{name:"image",kind:"image",sources:["upload"],maxItems:1,required:true}]}]}]};
-	export const protocols={openai_video:{decodeRequest(ctx){if(ctx.upstreamModel!==%q)throw new Error("incorrect member mapping");let body=ctx.body.value;if(ctx.body.kind==="multipart"){body={};for(const key in ctx.body.fields)body[key]=ctx.body.fields[key][0];}if(body.prompt==="change-specs")body.seconds=10;if(body.prompt==="reject-reference")throw new Error(ctx.upstreamModel==="vendor-model-0"?"当前渠道该分辨率（1080p、4k）暂不支持参考视频模式":"Private vendor rejected channel 42");return {kind:"submit",model:ctx.model,action:ctx.body.files&&ctx.body.files.length?"image_to_video":"text_to_video",requestBody:body};},render(ctx,task){return task;}}};
+export const protocols={openai_video:{decodeRequest(ctx){decoderCalls++;if(!ctx.videoProfile||!ctx.videoProfile.modes.some(mode=>mode.name==="text_to_video"))throw new Error("host video profile is missing");if(ctx.upstreamModel!==%q)throw new Error("incorrect member mapping");let body=ctx.body.value;if(ctx.body.kind==="multipart"){body={};for(const key in ctx.body.fields)body[key]=ctx.body.fields[key][0];}if(body.prompt==="change-specs")body.seconds=10;if(body.prompt==="reject-candidate"&&ctx.upstreamModel==="vendor-model-0")throw new Error("selected candidate decoder rejected the request");if(body.prompt==="reject-reference")throw new Error(ctx.upstreamModel==="vendor-model-0"?"当前渠道该分辨率（1080p、4k）暂不支持参考视频模式":"Private vendor rejected channel 42");return {kind:"submit",model:ctx.model,action:ctx.body.files&&ctx.body.files.length?"image_to_video":"text_to_video",requestBody:body};},render(ctx,task){return task;}}};
+export function decoderCallCount(){return decoderCalls;}
 export function buildSubmitRequest(ctx){return {method:"POST",url:ctx.baseUrl+%q,body:ctx.requestBody};}export function parseSubmitResponse(ctx,resp){if(resp.statusCode>=400)throw new Error("receipt is unknown");return {taskId:"accepted"};}export function buildQueryRequest(){return {method:"GET",url:"https://example.invalid/query"};}export function parseTaskResult(){return {status:"SUCCESS"};}export function listArtifacts(){return [];}export function buildContentRequest(){return {method:"GET",url:"https://example.invalid/content"};}
 `, key, key, target, target, 5+index*5, 5+index*5, target, fmt.Sprintf("/vendor-%d/generate", index))
 		plugin, err := pluginruntime.DefaultRegistry.RegisterFactory(source, pluginruntime.Options{Key: key})
@@ -124,12 +126,12 @@ export function buildSubmitRequest(ctx){return {method:"POST",url:ctx.baseUrl+%q
 	}
 	engine := gin.New()
 	var observedFacts map[string]any
-	engine.POST("/v1/videos/generations_async", func(c *gin.Context) { c.Set("token_id", token.Id); c.Set("id", user.Id); c.Next() }, PrepareAsyncVideo, PinAsyncVideoEndpoint(), FilterAsyncVideoProvider, middleware.PrepareTaskPluginEndpoint(), RouteAsyncVideo, func(c *gin.Context) {
+	engine.POST("/v1/videos/generations_async", func(c *gin.Context) { c.Set("token_id", token.Id); c.Set("id", user.Id); c.Next() }, PrepareAsyncVideo, PinAsyncVideoEndpoint(), FilterAsyncVideoProvider, RouteAsyncVideo, middleware.PrepareTaskPluginEndpoint(), func(c *gin.Context) {
 		pinned := c.MustGet(pluginruntime.ContextKeyPinnedEndpoint).(pluginruntime.PinnedEndpoint)
 		observedFacts = c.MustGet("mixed_video_billing_facts").(map[string]any)
 		c.JSON(200, gin.H{"model": pinned.Model, "mapped": pinned.MappedModel, "plugin": pinned.Plugin.Meta.Key, "mixed": c.GetBool("mixed_video_billing")})
 	})
-	for _, multipartBody := range []bool{false, true} {
+	for requestIndex, multipartBody := range []bool{false, true} {
 		var raw bytes.Buffer
 		contentType := "application/json"
 		if multipartBody {
@@ -152,6 +154,13 @@ export function buildSubmitRequest(ctx){return {method:"POST",url:ctx.baseUrl+%q
 		engine.ServeHTTP(recorder, request)
 		require.Equal(t, 200, recorder.Code, recorder.Body.String())
 		assert.JSONEq(t, `{"model":"shared-public-video","mapped":"vendor-model-1","plugin":"mixed-second","mixed":true}`, recorder.Body.String())
+		var decoderCalls int
+		for _, plugin := range plugins {
+			value, err := plugin.Engine.Call(t.Context(), "decoderCallCount")
+			require.NoError(t, err)
+			decoderCalls += int(value.(int64))
+		}
+		assert.Equal(t, requestIndex+1, decoderCalls, "only the selected channel's decoder runs after host-side eligibility and weighting")
 	}
 	defaults := httptest.NewRecorder()
 	defaultRequest := httptest.NewRequest(http.MethodPost, "/v1/videos/generations_async", strings.NewReader(`{"model":"shared-public-video","prompt":"public defaults"}`))
@@ -171,7 +180,37 @@ export function buildSubmitRequest(ctx){return {method:"POST",url:ctx.baseUrl+%q
 	rejectedRequest.Header.Set("Content-Type", "application/json")
 	engine.ServeHTTP(rejected, rejectedRequest)
 	require.Equal(t, http.StatusBadRequest, rejected.Code)
-	assert.JSONEq(t, `{"error":{"type":"invalid_request_error","code":"provider_unavailable","message":"当前渠道该分辨率（1080p、4k）暂不支持参考视频模式"}}`, rejected.Body.String())
+	assert.Contains(t, rejected.Body.String(), "selected video channel rejected this request")
+	assert.NotContains(t, rejected.Body.String(), "Private vendor rejected channel")
+	for index := range channels {
+		priority := index
+		if index == 0 {
+			priority = 1
+		} else {
+			priority = 0
+		}
+		require.NoError(t, db.Model(&model.ImageChannelPool{}).Where("binding_key = ? AND channel_id = ?", bindingKey, channels[index].Id).Update("priority", priority).Error)
+	}
+	beforeDecoderCalls := make([]int64, len(plugins))
+	for index, plugin := range plugins {
+		value, err := plugin.Engine.Call(t.Context(), "decoderCallCount")
+		require.NoError(t, err)
+		beforeDecoderCalls[index] = value.(int64)
+	}
+	decoderRejected := httptest.NewRecorder()
+	decoderRejectedRequest := httptest.NewRequest(http.MethodPost, "/v1/videos/generations_async", strings.NewReader(`{"model":"shared-public-video","seconds":5,"resolution":"720p","prompt":"reject-candidate"}`))
+	decoderRejectedRequest.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(decoderRejected, decoderRejectedRequest)
+	require.Equal(t, http.StatusBadRequest, decoderRejected.Code)
+	for index, plugin := range plugins {
+		value, err := plugin.Engine.Call(t.Context(), "decoderCallCount")
+		require.NoError(t, err)
+		if index == 0 {
+			assert.EqualValues(t, beforeDecoderCalls[index]+1, value, "the highest-weight host-eligible channel is selected before its decoder rejects")
+		} else {
+			assert.EqualValues(t, beforeDecoderCalls[index], value, "a non-selected channel decoder is not called")
+		}
+	}
 	require.NoError(t, db.Model(&policy).Update("enabled", false).Error)
 	recorder := httptest.NewRecorder()
 	requestHTTP := httptest.NewRequest(http.MethodPost, "/v1/videos/generations_async", strings.NewReader(`{"model":"shared-public-video","seconds":5,"resolution":"720p"}`))

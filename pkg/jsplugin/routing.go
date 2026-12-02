@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 )
 
@@ -294,9 +295,10 @@ func clonePluginRequestValue(value any) any {
 
 type ProtocolRequestContext struct {
 	RouteRequestContext
-	Protocol  string `json:"protocol"`
-	Operation string `json:"operation"`
-	Model     string `json:"model"`
+	Protocol     string        `json:"protocol"`
+	Operation    string        `json:"operation"`
+	Model        string        `json:"model"`
+	VideoProfile *VideoProfile `json:"videoProfile,omitempty"`
 	// UpstreamModel is the declared machine identity when Model is a
 	// channel-mapping alias; empty otherwise. Decode hooks that key rate
 	// tables or request shaping by model must use it over Model.
@@ -309,6 +311,14 @@ func (p ProtocolRequestContext) JSValue() map[string]any {
 	value["protocol"] = p.Protocol
 	value["operation"] = p.Operation
 	value["model"] = p.Model
+	if p.VideoProfile != nil {
+		if data, err := common.Marshal(*p.VideoProfile); err == nil {
+			var profile any
+			if common.Unmarshal(data, &profile) == nil {
+				value["videoProfile"] = profile
+			}
+		}
+	}
 	if p.UpstreamModel != "" {
 		value["upstreamModel"] = p.UpstreamModel
 	}
