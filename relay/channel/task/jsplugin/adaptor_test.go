@@ -192,11 +192,95 @@ export function parseSubmitResponse(){return {taskId:"1"}} export function build
 	require.NoError(t, common.Unmarshal(requestBytes, &decoded))
 	assert.Equal(t, "p", decoded["prompt"])
 	assert.Equal(t, encoded, decoded["image"])
-	nested := decoded["nested"].(map[string]any)
+	nested, ok := decoded["nested"].(map[string]any)
+	require.True(t, ok)
 	items := nested["items"].([]any)
 	require.Len(t, items, 1)
 	assert.Equal(t, "data:image/png;base64,"+encoded, items[0])
 	assert.Equal(t, "data:image/jpeg;base64,"+encoded, decoded["dataUrl"])
+}
+
+func TestTaskAdaptorNormalizesAsyncVideoPromptBracesOnly(t *testing.T) {
+	const source = `
+export const meta = {apiVersion:1,key:"video-prompt-braces",name:"Video Prompt Braces",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"per_task"};
+export function buildSubmitRequest(ctx) {
+  return {url:ctx.baseUrl+"/submit",action:"text_to_video",body:{
+    prompt:ctx.requestBody.prompt,
+    nested:{prompt:"{{Nested 1}} and {Nested 2}",label:"{{preserve}}"},
+    caption:"{{preserve}}"
+  }};
+}
+export function parseSubmitResponse(){return {taskId:"1"}}
+export function buildQueryRequest(){return {url:"https://example.com"}}
+export function parseTaskResult(){return {status:"SUCCESS"}}
+`
+	plugin, err := pluginruntime.NewRegistry().Register(source, pluginruntime.Options{})
+	require.NoError(t, err)
+	adaptor := New(plugin)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	adaptor.Init(info)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/generations_async", nil)
+	c.Set("task_request", map[string]any{"prompt": "{{Mixed 1}} and {Mixed 2}"})
+	body, err := adaptor.BuildRequestBody(c, info)
+	require.NoError(t, err)
+	encoded, err := io.ReadAll(body)
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, common.Unmarshal(encoded, &decoded))
+	assert.Equal(t, "【Mixed 1】 and {Mixed 2}", decoded["prompt"])
+	nested := decoded["nested"].(map[string]any)
+	assert.Equal(t, "【Nested 1】 and {Nested 2}", nested["prompt"])
+	assert.Equal(t, "{{preserve}}", nested["label"])
+	assert.Equal(t, "{{preserve}}", decoded["caption"])
+
+	imageSource := strings.Replace(source, `action:"text_to_video"`, `action:"text_to_image"`, 1)
+	imagePlugin, err := pluginruntime.NewRegistry().Register(imageSource, pluginruntime.Options{})
+	require.NoError(t, err)
+	imageAdaptor := New(imagePlugin)
+	imageInfo := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	imageAdaptor.Init(imageInfo)
+	imageContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	imageContext.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations_async", nil)
+	imageContext.Set("task_request", map[string]any{"prompt": "{{Mixed 1}} and {Mixed 2}"})
+	imageBody, err := imageAdaptor.BuildRequestBody(imageContext, imageInfo)
+	require.NoError(t, err)
+	imageEncoded, err := io.ReadAll(imageBody)
+	require.NoError(t, err)
+	var imageDecoded map[string]any
+	require.NoError(t, common.Unmarshal(imageEncoded, &imageDecoded))
+	assert.Equal(t, "{{Mixed 1}} and {Mixed 2}", imageDecoded["prompt"])
+
+	const multipartSource = `
+export const meta = {apiVersion:1,key:"video-prompt-braces-multipart",name:"Video Prompt Braces Multipart",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"per_task"};
+export function buildSubmitRequest(ctx) {
+  return {url:ctx.baseUrl+"/submit",action:"text_to_video",bodyType:"multipart",parts:[
+    {name:"prompt",value:ctx.requestBody.prompt},
+    {name:"caption",value:"{{preserve}}"}
+  ]};
+}
+export function parseSubmitResponse(){return {taskId:"1"}}
+export function buildQueryRequest(){return {url:"https://example.com"}}
+export function parseTaskResult(){return {status:"SUCCESS"}}
+`
+	multipartPlugin, err := pluginruntime.NewRegistry().Register(multipartSource, pluginruntime.Options{})
+	require.NoError(t, err)
+	multipartAdaptor := New(multipartPlugin)
+	multipartInfo := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	multipartAdaptor.Init(multipartInfo)
+	var multipartInput bytes.Buffer
+	multipartWriter := multipart.NewWriter(&multipartInput)
+	require.NoError(t, multipartWriter.Close())
+	multipartContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	multipartContext.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/generations_async", bytes.NewReader(multipartInput.Bytes()))
+	multipartContext.Request.Header.Set("Content-Type", multipartWriter.FormDataContentType())
+	multipartContext.Set("task_request", map[string]any{"prompt": "{{Mixed 1}} and {Mixed 2}"})
+	multipartBody, err := multipartAdaptor.BuildRequestBody(multipartContext, multipartInfo)
+	require.NoError(t, err)
+	multipartEncoded, err := io.ReadAll(multipartBody)
+	require.NoError(t, err)
+	assert.Contains(t, string(multipartEncoded), "【Mixed 1】 and {Mixed 2}")
+	assert.Contains(t, string(multipartEncoded), "{{preserve}}")
 }
 
 func TestTaskAdaptorPreparesVideoReferencesAfterJSAndSharesUploadBudget(t *testing.T) {

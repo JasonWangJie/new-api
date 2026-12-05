@@ -1003,7 +1003,7 @@ func TestMixedVideoResolutionMappingDispatch(t *testing.T) {
 	engine.POST("/v1/videos/generations_async", middleware.TokenAuth(), PrepareAsyncVideo, PinAsyncVideoEndpoint(), FilterAsyncVideoProvider, middleware.PrepareTaskPluginEndpoint(), RouteAsyncVideo, middleware.Distribute(), AcceptAsyncVideo)
 	accept := func(t *testing.T, resolution string, status int) model.AsyncMediaJob {
 		t.Helper()
-		body := gin.H{"model": publicModel, "prompt": "test motion", "seconds": 5, "aspect_ratio": "16:9"}
+		body := gin.H{"model": publicModel, "prompt": "{{Mixed 1}} and {Mixed 2}", "seconds": 5, "aspect_ratio": "16:9"}
 		if resolution != "" {
 			body["resolution"] = resolution
 		}
@@ -1025,6 +1025,13 @@ func TestMixedVideoResolutionMappingDispatch(t *testing.T) {
 		var job model.AsyncMediaJob
 		require.NoError(t, db.Where("task_id = ?", accepted.TaskID).Take(&job).Error)
 		assert.Equal(t, channel.Id, job.ChannelId)
+		requestData, err := service.DecryptImagePayload(job.RequestCipher, "media-request:"+job.TaskId)
+		require.NoError(t, err)
+		var frozen service.AsyncVideoRequest
+		require.NoError(t, common.Unmarshal(requestData, &frozen))
+		var frozenBody map[string]any
+		require.NoError(t, common.Unmarshal(frozen.Body, &frozenBody))
+		assert.Equal(t, "{{Mixed 1}} and {Mixed 2}", frozenBody["prompt"], "the persisted request keeps the client's original prompt")
 		return job
 	}
 	accept(t, "", http.StatusBadRequest)
@@ -1106,6 +1113,7 @@ func TestMixedVideoResolutionMappingDispatch(t *testing.T) {
 			body := <-requests
 			assert.Equal(t, tc.upstreamModel, body["model"])
 			assert.Equal(t, tc.upstreamResolution, body["resolution"])
+			assert.Equal(t, "【Mixed 1】 and {Mixed 2}", body["prompt"], "the simulated upstream receives converted double braces and the original single-brace text")
 			var task model.Task
 			require.NoError(t, db.Where("task_id = ?", job.TaskId).Take(&task).Error)
 			assert.Equal(t, tc.upstreamModel, task.Properties.UpstreamModelName)

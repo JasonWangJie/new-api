@@ -2112,6 +2112,33 @@ func TestUpstreamAsyncCustomSubmitRequest(t *testing.T) {
 	assert.JSONEq(t, `{"image_urls":["https://cdn.example/ref.jpg"]}`, string(body))
 }
 
+func TestUpstreamAsyncVideoSubmitNormalizesPromptBracesOnly(t *testing.T) {
+	profile := upstreamAsyncTestProfile(t, "video")
+	profile.Submit.Request = &dto.UpstreamAsyncSubmitRequest{
+		Method: http.MethodPost,
+		Path:   "/v1/videos",
+		Body: map[string]any{
+			"prompt":  "{request.prompt}",
+			"nested":  map[string]any{"prompt": "{{Nested 1}} and {Nested 2}", "label": "{{keep}}"},
+			"caption": "{{keep}}",
+		},
+	}
+	source := map[string]any{"prompt": "{{Mixed 1}} and {Mixed 2}"}
+	request, err := BuildUpstreamAsyncSubmitRequest(t.Context(), "https://vendor.example", profile, UpstreamAsyncTemplateContext{}, source, nil, "application/json")
+	require.NoError(t, err)
+	body, err := io.ReadAll(request.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"prompt":"【Mixed 1】 and {Mixed 2}","nested":{"prompt":"【Nested 1】 and {Nested 2}","label":"{{keep}}"},"caption":"{{keep}}"}`, string(body))
+
+	imageProfile := upstreamAsyncTestProfile(t, "image")
+	imageProfile.Submit.Request = profile.Submit.Request
+	imageRequest, err := BuildUpstreamAsyncSubmitRequest(t.Context(), "https://vendor.example", imageProfile, UpstreamAsyncTemplateContext{}, source, nil, "application/json")
+	require.NoError(t, err)
+	imageBody, err := io.ReadAll(imageRequest.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"prompt":"{{Mixed 1}} and {Mixed 2}","nested":{"prompt":"{{Nested 1}} and {Nested 2}","label":"{{keep}}"},"caption":"{{keep}}"}`, string(imageBody))
+}
+
 func TestUpstreamAsyncCustomSubmitRejectsUnsafeTemplates(t *testing.T) {
 	profile := upstreamAsyncTestProfile(t, "video")
 	profile.Submit.Request = &dto.UpstreamAsyncSubmitRequest{Method: http.MethodPost, Path: "/v1/videos", Body: map[string]any{"seconds": "{request.seconds}"}}

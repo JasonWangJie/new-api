@@ -333,6 +333,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, err
 	}
+	videoPrompt := isAsyncVideoTaskAction(info.Action) || (c != nil && c.GetString("async_media_operation") != "")
 	if descriptor.BodyType == "multipart" {
 		form, parseErr := common.ParseMultipartFormReusable(c)
 		if parseErr != nil {
@@ -353,7 +354,13 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 				if createErr != nil {
 					return nil, createErr
 				}
-				if _, err = io.WriteString(destination, fmt.Sprint(part.Value)); err != nil {
+				value := part.Value
+				if videoPrompt && part.Name == "prompt" {
+					if prompt, ok := value.(string); ok {
+						value = service.NormalizeAsyncVideoPrompt(prompt)
+					}
+				}
+				if _, err = io.WriteString(destination, fmt.Sprint(value)); err != nil {
 					return nil, err
 				}
 				continue
@@ -403,11 +410,49 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, err
 	}
+	if videoPrompt {
+		inlined = normalizeAsyncVideoPromptFields(inlined)
+	}
 	body, err := common.Marshal(inlined)
 	if err != nil {
 		return nil, err
 	}
 	return bytes.NewReader(body), nil
+}
+
+func isAsyncVideoTaskAction(action string) bool {
+	switch action {
+	case constant.TaskActionImageToVideo, constant.TaskActionTextToVideo, constant.TaskActionFirstTailToVideo,
+		constant.TaskActionReferenceToVideo, "first_last_frame", "edit_video", "extend_video":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeAsyncVideoPromptFields(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		result := make(map[string]any, len(typed))
+		for key, child := range typed {
+			if key == "prompt" {
+				if prompt, ok := child.(string); ok {
+					result[key] = service.NormalizeAsyncVideoPrompt(prompt)
+					continue
+				}
+			}
+			result[key] = normalizeAsyncVideoPromptFields(child)
+		}
+		return result
+	case []any:
+		result := make([]any, len(typed))
+		for index, child := range typed {
+			result[index] = normalizeAsyncVideoPromptFields(child)
+		}
+		return result
+	default:
+		return value
+	}
 }
 
 var errInlineFileTooLarge = errors.New("inline file byte limit exceeded")

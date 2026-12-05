@@ -1,5 +1,9 @@
 # new-api 补充说明与功能索引
 
+## 异步视频提示词中的双大括号按字面传给上游（2026-12-05，本地修改，未提交、未发布）
+
+异步视频任务提交上游前，仅转换 `prompt` 字符串中的双大括号，`{{Mixed 1}}` 会变为 `【Mixed 1】`，单大括号 `{Mixed 1}` 保持原样。规则覆盖任务插件 JSON / multipart 请求体及渠道管理的异步上游 JSON 模板；图片任务、其他字段和任务保存的原始请求不受影响。实现与测试状态见[异步视频说明](wiki/05-异步视频与统一媒体任务.md#async-video-prompt-brace-literals-20261205)和[12 月台账](wiki/17-2026年12月代码变更台账.md#async-video-prompt-brace-literals-20261205)。
+
 ## 异步视频候选能力校验（2026-12-02，本地修改，未发布）
 
 异步视频候选根据宿主保存的渠道映射、视频能力 profile、请求参数、策略与渠道约束形成，渠道池权重在此候选集上计算。选定渠道后才执行该插件的 `decodeRequest`，用于规范化上游请求和确认供应商协议支持。插件 decoder 不负责筛选、改变候选权重或自动换选渠道。任务插件 API v1 现向选中视频 decoder 提供该渠道的 `videoProfile` 与 `upstreamModel`。 [视频路由说明](wiki/05-异步视频与统一媒体任务.md#host-owned-video-channel-eligibility-20261202) · [Drama 接入说明](wiki/11-视频接入配置与注意事项.md#host-owned-video-channel-eligibility-20261202) · [2026 年 12 月台账](wiki/17-2026年12月代码变更台账.md#async-video-host-owned-candidates-20261202)

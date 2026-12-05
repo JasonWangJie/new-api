@@ -72,7 +72,7 @@ func BuildUpstreamAsyncSubmitRequest(ctx context.Context, baseURL string, profil
 		if err != nil {
 			return nil, errors.New("upstream async submit source is invalid")
 		}
-		expanded, present, err := expandUpstreamAsyncSubmitJSON(configured.Body, values, encodedSource, 0)
+		expanded, present, err := expandUpstreamAsyncSubmitJSON(configured.Body, values, encodedSource, profile.MediaType == relaydto.UpstreamAsyncMediaVideo, false, 0)
 		if err != nil || !present {
 			return nil, errors.New("upstream async submit body could not be rendered")
 		}
@@ -102,7 +102,7 @@ func BuildUpstreamAsyncSubmitRequest(ctx context.Context, baseURL string, profil
 
 // A missing request field omits its containing object property. Array elements
 // cannot be omitted, so a missing field there rejects the submit before dispatch.
-func expandUpstreamAsyncSubmitJSON(value any, values UpstreamAsyncTemplateContext, source []byte, depth int) (any, bool, error) {
+func expandUpstreamAsyncSubmitJSON(value any, values UpstreamAsyncTemplateContext, source []byte, normalizeVideoPrompt, promptField bool, depth int) (any, bool, error) {
 	if depth > 16 {
 		return nil, false, errors.New("upstream async submit body exceeds the nesting limit")
 	}
@@ -110,6 +110,8 @@ func expandUpstreamAsyncSubmitJSON(value any, values UpstreamAsyncTemplateContex
 	case nil, bool, float64, json.Number:
 		return typed, true, nil
 	case string:
+		var expanded any
+		requestField := false
 		if path, ok := strings.CutPrefix(typed, "{request."); ok {
 			if path, ok = strings.CutSuffix(path, "}"); ok {
 				result := gjson.GetBytes(source, path)
@@ -120,14 +122,23 @@ func expandUpstreamAsyncSubmitJSON(value any, values UpstreamAsyncTemplateContex
 				if err := common.Unmarshal([]byte(result.Raw), &decoded); err != nil {
 					return nil, false, errors.New("upstream async submit source field is invalid")
 				}
-				return decoded, true, nil
+				expanded = decoded
+				requestField = true
 			}
 		}
-		return expandUpstreamAsyncTemplate(typed, values, false), true, nil
+		if !requestField {
+			expanded = expandUpstreamAsyncTemplate(typed, values, false)
+		}
+		if normalizeVideoPrompt && promptField {
+			if prompt, ok := expanded.(string); ok {
+				expanded = NormalizeAsyncVideoPrompt(prompt)
+			}
+		}
+		return expanded, true, nil
 	case []any:
 		result := make([]any, len(typed))
 		for index, child := range typed {
-			expanded, present, err := expandUpstreamAsyncSubmitJSON(child, values, source, depth+1)
+			expanded, present, err := expandUpstreamAsyncSubmitJSON(child, values, source, normalizeVideoPrompt, promptField, depth+1)
 			if err != nil || !present {
 				return nil, false, errors.New("upstream async submit array field is missing or invalid")
 			}
@@ -137,7 +148,7 @@ func expandUpstreamAsyncSubmitJSON(value any, values UpstreamAsyncTemplateContex
 	case map[string]any:
 		result := make(map[string]any, len(typed))
 		for key, child := range typed {
-			expanded, present, err := expandUpstreamAsyncSubmitJSON(child, values, source, depth+1)
+			expanded, present, err := expandUpstreamAsyncSubmitJSON(child, values, source, normalizeVideoPrompt, key == "prompt", depth+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -149,6 +160,12 @@ func expandUpstreamAsyncSubmitJSON(value any, values UpstreamAsyncTemplateContex
 	default:
 		return nil, false, fmt.Errorf("unsupported upstream async submit value %T", value)
 	}
+}
+
+// NormalizeAsyncVideoPrompt converts double braces in video prompts to
+// literal delimiters while leaving single braces unchanged.
+func NormalizeAsyncVideoPrompt(prompt string) string {
+	return strings.NewReplacer("{{", "【", "}}", "】").Replace(prompt)
 }
 
 func ValidateUpstreamAsyncImageSubmitCount(request *http.Request, expected int) error {
