@@ -824,3 +824,49 @@ func TestInteractiveChannelTestImagePreviewBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateInteractiveChannelTestReferencesAdvancedCustomMappings(t *testing.T) {
+	before := []byte(`{"images":[{"image_url":"https://cdn.example/one.png"},{"image_url":"https://cdn.example/two.png"}]}`)
+	for _, scenario := range []struct {
+		name      string
+		after     string
+		wantError bool
+	}{
+		{
+			name:  "nested URL array",
+			after: `{"input":{"reference_image_urls":["https://cdn.example/one.png","https://cdn.example/two.png"]}}`,
+		},
+		{
+			name:  "nested URL objects",
+			after: `{"image_config":{"images":[{"url":"https://cdn.example/one.png"},{"url":"https://cdn.example/two.png"}]}}`,
+		},
+		{
+			name:      "missing reference",
+			after:     `{"input":{"images":["https://cdn.example/one.png"]}}`,
+			wantError: true,
+		},
+		{
+			name:      "reordered references",
+			after:     `{"input":{"images":["https://cdn.example/two.png","https://cdn.example/one.png"]}}`,
+			wantError: true,
+		},
+		{
+			name:      "replacement",
+			after:     `{"input":{"images":["https://cdn.example/other.png","https://cdn.example/two.png"]}}`,
+			wantError: true,
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			err := validateInteractiveChannelTestReferences(before, []byte(scenario.after), types.RelayFormatOpenAIImage, constant.ChannelTypeAdvancedCustom)
+			if scenario.wantError {
+				require.ErrorContains(t, err, "cannot replace or remove")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	err := validateInteractiveChannelTestReferences(before, []byte(`{"input":{"reference_image_urls":["https://cdn.example/one.png","https://cdn.example/two.png"]}}`),
+		types.RelayFormatOpenAIImage, constant.ChannelTypeCustom)
+	require.ErrorContains(t, err, "cannot replace or remove")
+}

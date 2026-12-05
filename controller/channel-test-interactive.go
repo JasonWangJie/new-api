@@ -572,17 +572,6 @@ func prepareInteractiveChannelTestImageForm(c *gin.Context, request *dto.ImageRe
 }
 
 func validateInteractiveChannelTestReferences(before, after []byte, format types.RelayFormat, channelType int) error {
-	if format == types.RelayFormatOpenAIImage && constant.IsAdvancedCustomChannel(channelType) &&
-		!gjson.GetBytes(before, "image").Exists() && !gjson.GetBytes(after, "images").Exists() {
-		// Custom routes can translate the OpenAI edit body to a provider's URL list.
-		original := gjson.GetBytes(before, "images.#.image_url").Array()
-		native := gjson.GetBytes(after, "image")
-		if len(original) > 0 && native.IsArray() && slices.EqualFunc(original, native.Array(), func(a, b gjson.Result) bool {
-			return a.Type == gjson.String && b.Type == gjson.String && a.Str == b.Str
-		}) {
-			return nil
-		}
-	}
 	fields := []string{"image", "images"}
 	switch {
 	case format == types.RelayFormatGemini:
@@ -592,6 +581,26 @@ func validateInteractiveChannelTestReferences(before, after []byte, format types
 	case channelType == constant.ChannelTypeReplicate:
 		fields = []string{"input.image_prompt"}
 	}
+
+	// Advanced custom routes may translate the OpenAI edit shape into a nested
+	// provider-specific image field. Compare the references in image-named fields
+	// so a shape conversion does not look like the test images were removed.
+	if format == types.RelayFormatOpenAIImage && constant.IsAdvancedCustomChannel(channelType) {
+		beforeSequences := interactiveChannelTestReferenceSequences(before, fields)
+		afterSequences := interactiveChannelTestImageSequences(after)
+		if len(beforeSequences) > 0 && len(afterSequences) > 0 {
+			allReferencesPreserved := true
+			for _, original := range beforeSequences {
+				if !slices.ContainsFunc(afterSequences, func(candidate []string) bool { return slices.Equal(original, candidate) }) {
+					allReferencesPreserved = false
+					break
+				}
+			}
+			if allReferencesPreserved {
+				return nil
+			}
+		}
+	}
 	for _, field := range fields {
 		original := gjson.GetBytes(before, field)
 		if original.Exists() && original.Raw != gjson.GetBytes(after, field).Raw {
@@ -599,6 +608,72 @@ func validateInteractiveChannelTestReferences(before, after []byte, format types
 		}
 	}
 	return nil
+}
+
+func interactiveChannelTestReferenceSequences(data []byte, fields []string) [][]string {
+	sequences := make([][]string, 0, len(fields))
+	for _, field := range fields {
+		value := gjson.GetBytes(data, field)
+		if !value.Exists() {
+			continue
+		}
+		sequence := make([]string, 0)
+		collectInteractiveChannelTestReferenceStrings(value, &sequence)
+		if len(sequence) > 0 {
+			sequences = append(sequences, sequence)
+		}
+	}
+	return sequences
+}
+
+func interactiveChannelTestImageSequences(data []byte) [][]string {
+	sequences := make([][]string, 0)
+	collectInteractiveChannelTestImageSequences(gjson.ParseBytes(data), &sequences)
+	return sequences
+}
+
+func collectInteractiveChannelTestReferenceStrings(value gjson.Result, sequence *[]string) {
+	switch {
+	case value.Type == gjson.String:
+		*sequence = append(*sequence, value.Str)
+	case value.IsArray():
+		value.ForEach(func(_, item gjson.Result) bool {
+			collectInteractiveChannelTestReferenceStrings(item, sequence)
+			return true
+		})
+	case value.IsObject():
+		for _, key := range []string{"image_url", "imageUrl", "url", "fileUri", "data", "source"} {
+			item := value.Get(key)
+			if item.Exists() {
+				collectInteractiveChannelTestReferenceStrings(item, sequence)
+			}
+		}
+	}
+}
+
+func collectInteractiveChannelTestImageSequences(value gjson.Result, sequences *[][]string) {
+	if value.IsArray() {
+		value.ForEach(func(_, item gjson.Result) bool {
+			collectInteractiveChannelTestImageSequences(item, sequences)
+			return true
+		})
+		return
+	}
+	if !value.IsObject() {
+		return
+	}
+	value.ForEach(func(key, item gjson.Result) bool {
+		keyName := strings.ToLower(strings.ReplaceAll(key.String(), "_", ""))
+		if strings.Contains(keyName, "image") {
+			sequence := make([]string, 0)
+			collectInteractiveChannelTestReferenceStrings(item, &sequence)
+			if len(sequence) > 0 {
+				*sequences = append(*sequences, sequence)
+			}
+		}
+		collectInteractiveChannelTestImageSequences(item, sequences)
+		return true
+	})
 }
 
 func validateInteractiveChannelImageRequest(body []byte, format types.RelayFormat) error {
