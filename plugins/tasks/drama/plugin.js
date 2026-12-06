@@ -1,6 +1,18 @@
 const RATIOS = ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"];
 const A_RESOLUTIONS = ["480p", "720p", "1080p", "2k", "4k"];
 const MODELS = {
+  "minimax-h3-2k": {
+    series: "H3_2K",
+    min: 15,
+    max: 15,
+    resolutions: ["2k"],
+    defaultResolution: "2k",
+    aspectRatios: ["16:9", "9:16", "1:1"],
+    images: 9,
+    videos: 3,
+    audios: 3,
+    maxReferences: 10,
+  },
   "seedance2.0-A": {
     series: "A",
     min: 4,
@@ -146,7 +158,7 @@ export const meta = {
   key: "drama",
   name: "Drama Video A / E / F / G / H3",
   icon: "text:DR",
-  version: "1.1.12",
+  version: "1.1.13",
   author: { name: "new-api contributors" },
   baseUrl: "https://drama.dafeiyangapi.top",
   website: "https://drama.dafeiyangapi.top/docs/drama",
@@ -161,7 +173,7 @@ export const meta = {
     // Actual generation limits remain in config.resolutions and videoProfiles.
     const resolution = { ...RESOLUTION_SCHEMA, enum: [...new Set(["480p", "720p", "1080p", "4k", ...config.resolutions])] };
     let schema = { ...VIDEO_USAGE_SCHEMA, resolution };
-    if (config.series === "E") {
+    if (["E", "H3_2K"].includes(config.series)) {
       schema = {
         requests: {
           type: "number",
@@ -271,24 +283,102 @@ function mediaSource(value, type, config) {
   throw new Error("Media source is not supported by this Drama model");
 }
 
-function validateAReferencePrompt(prompt, references) {
+function normalizeH3TwoKRequest(request, model, operation) {
+  const config = modelConfig(model);
+  if (!request || typeof request !== "object" || Array.isArray(request)) throw new Error("JSON object required");
+  if (operation && !["create", "text_to_video", "reference_to_video", "image_to_video"].includes(operation))
+    throw new Error("MiniMax H3 2K only supports video generation");
+  const mediaArrays = [
+    ["image", ["reference_images", "images", "image_urls", "referenceImages"]],
+    ["video", ["reference_videos", "videos", "video_urls", "referenceVideos"]],
+    ["audio", ["reference_audios", "audios", "audio_urls", "referenceAudios"]],
+  ];
+  const allowed = [
+    "model", "prompt", "seconds", "duration", "resolution", "size", "aspect_ratio", "ratio", "aspectRatio", "references",
+    "image", "input_reference", "face", ...mediaArrays.flatMap(([, names]) => names),
+  ];
+  for (const name of Object.keys(request)) {
+    if (!allowed.includes(name)) throw new Error(name + " is not supported by MiniMax H3 2K");
+  }
+  const prompt = typeof request.prompt === "string" ? request.prompt.trim() : "";
+  if (!prompt || Array.from(prompt).length > 6000) throw new Error("MiniMax H3 2K prompt must contain 1 to 6000 characters");
+  const rawSeconds = aliasedValue(request, ["seconds", "duration"]);
+  if (rawSeconds !== undefined && (!["string", "number"].includes(typeof rawSeconds) || Number(rawSeconds) !== 15)) throw new Error("MiniMax H3 2K requires exactly 15 seconds");
+  const rawResolution = aliasedValue(request, ["resolution", "size"]);
+  if (rawResolution !== undefined && (typeof rawResolution !== "string" || rawResolution.toLowerCase() !== "2k")) throw new Error("MiniMax H3 2K requires resolution 2k");
+  const rawRatio = aliasedValue(request, ["aspect_ratio", "ratio", "aspectRatio"]);
+  const ratio = rawRatio === undefined ? "16:9" : rawRatio;
+  if (!config.aspectRatios.includes(ratio)) throw new Error("MiniMax H3 2K supports aspect ratios 16:9, 9:16 and 1:1");
+  const references = [];
+  if (request.references !== undefined) {
+    if (!Array.isArray(request.references) || request.references.length > 10) throw new Error("MiniMax H3 2K accepts at most 10 references");
+    for (const [, names] of mediaArrays) {
+      for (const name of names) {
+        if (request[name] !== undefined) throw new Error("references cannot be combined with media arrays");
+      }
+    }
+    if (request.image !== undefined || request.input_reference !== undefined) throw new Error("references cannot be combined with image or input_reference");
+    for (const reference of request.references) {
+      if (!reference || typeof reference !== "object" || Array.isArray(reference)) throw new Error("Invalid reference media");
+      for (const name of Object.keys(reference)) {
+        if (!["type", "role", "source", "duration_seconds"].includes(name)) throw new Error("Unsupported reference field: " + name);
+      }
+      references.push({ ...reference });
+    }
+  } else {
+    for (const [type, names] of mediaArrays) {
+      for (const name of names) {
+        if (request[name] === undefined) continue;
+        if (!Array.isArray(request[name]) || request[name].length > 10) throw new Error(name + " must be a bounded media array");
+        for (const value of request[name]) {
+          const reference = { type, source: value };
+          if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "duration_seconds")) reference.duration_seconds = value.duration_seconds;
+          references.push(reference);
+        }
+      }
+    }
+    if (request.image !== undefined && request.input_reference !== undefined) throw new Error("image and input_reference cannot both be provided");
+    const image = request.image === undefined ? request.input_reference : request.image;
+    if (image !== undefined) references.push({ type: "image", source: image });
+  }
+  if (references.length > 10) throw new Error("MiniMax H3 2K accepts at most 10 references");
   const counts = { image: 0, video: 0, audio: 0 };
-  const mentioned = { image: new Set(), video: new Set(), audio: new Set() };
-  for (const reference of references) counts[reference.type]++;
-  const types = { 图: "image", 图片: "image", 视频: "video", 音频: "audio" };
-  for (const match of prompt.matchAll(/@(图片|图|视频|音频)([+-]?[0-9]+(?:\.[0-9]+)?)/g)) {
-    const type = types[match[1]];
-    const index = Number(match[2]);
-    if (!/^[1-9][0-9]*$/.test(match[2]) || !Number.isSafeInteger(index) || index > counts[type])
-      throw new Error("A series reference index must be a positive integer without leading zeros and within the supplied media count");
-    mentioned[type].add(index);
+  const seen = new Set();
+  let videoSeconds = 0;
+  for (const reference of references) {
+    if (!["image", "video", "audio"].includes(reference.type)) throw new Error("Invalid reference media type");
+    if (reference.role !== undefined && !["reference", "reference_" + reference.type].includes(reference.role))
+      throw new Error("MiniMax H3 2K only supports ordinary matching references");
+    reference.source = mediaSource(reference.source, reference.type, config);
+    if (seen.has(reference.source)) throw new Error("Duplicate reference media source");
+    seen.add(reference.source);
+    counts[reference.type]++;
+    reference.role = reference.type === "image" ? "reference" : "reference_" + reference.type;
+    if (reference.type === "video") {
+      if (typeof reference.duration_seconds !== "number" || !Number.isFinite(reference.duration_seconds) || reference.duration_seconds <= 0 || reference.duration_seconds > 15) throw new Error("Each MiniMax H3 2K reference video requires duration_seconds greater than 0 and at most 15");
+      videoSeconds += reference.duration_seconds;
+    } else if (reference.duration_seconds !== undefined) {
+      throw new Error("duration_seconds is only supported for reference videos");
+    }
   }
-  for (const type of ["image", "video", "audio"]) {
-    if (mentioned[type].size !== counts[type]) throw new Error("Every A series reference must be mentioned in prompt with @图N, @图片N, @视频N or @音频N");
+  if (counts.image > 9 || counts.video > 3 || counts.audio > 3 || videoSeconds > 15) throw new Error("MiniMax H3 2K reference media exceeds the model limits");
+  const body = { model: request.model, prompt, seconds: 15, resolution: "2k", aspect_ratio: ratio };
+  if (references.length) body.references = references;
+  if (request.face !== undefined) {
+    const face = request.face;
+    if (!face || typeof face !== "object" || Array.isArray(face) || typeof face.enabled !== "boolean") throw new Error("face.enabled must be a boolean");
+    for (const name of Object.keys(face)) {
+      if (!["enabled", "mode"].includes(name)) throw new Error("Unsupported face option: " + name);
+    }
+    if (face.mode !== undefined && !["light", "heavy"].includes(face.mode)) throw new Error("face.mode must be light or heavy");
+    body.face = { enabled: face.enabled };
+    if (face.mode !== undefined) body.face.mode = face.mode;
   }
+  return { body, action: references.length ? "reference_to_video" : "text_to_video", references };
 }
 
 function normalizeRequest(request, model, operation) {
+  if (model === "minimax-h3-2k") return normalizeH3TwoKRequest(request, model, operation);
   const config = modelConfig(model);
   if (!request || typeof request !== "object" || Array.isArray(request)) throw new Error("JSON object required");
   for (const name of Object.keys(request)) {
@@ -447,7 +537,6 @@ function normalizeRequest(request, model, operation) {
     if (rawRatio === undefined) ratio = "Auto";
     if (ratio !== "Auto") throw new Error("A 2.0 paired frames require aspect_ratio Auto");
   }
-  if (config.series === "A" && !firstFrame) validateAReferencePrompt(prompt, references);
   if (config.series === "G" && model !== "seedance2.5-G" && counts.audio && !counts.image && !counts.video)
     throw new Error("Audio references require an image or video reference");
   if (action && (!counts.video || firstFrame)) throw new Error("Video editing and extension require a reference video");
@@ -500,14 +589,14 @@ export function buildSubmitRequest(ctx) {
   const resolution = prepared.body.resolution;
   const h3 = config.series === "H3" || model === "minimax-h3-2k";
   const body = {
-    model,
+    model: model === "seedance2.0-Mini-E" ? "seedance2.0-mini-E" : model,
     prompt: prepared.body.prompt,
     resolution: h3 && resolution === "720p" ? "768p" : resolution,
     aspect_ratio: prepared.body.aspect_ratio,
     seconds: prepared.action === "edit_video" ? -1 : prepared.body.seconds,
   };
   if (prepared.references.length) body.references = prepared.references;
-  for (const name of ["generate_audio", "watermark", "return_last_frame", ...G_FIELDS]) {
+  for (const name of ["generate_audio", "watermark", "return_last_frame", "face", ...G_FIELDS]) {
     if (prepared.body[name] !== undefined) body[name] = prepared.body[name];
   }
   if (config.series === "legacy") body.task_mode = prepared.references.length ? "references" : "text";
@@ -531,7 +620,7 @@ export function extractUsage(ctx) {
   const videoInput = prepared.references.some((reference) => reference.type === "video");
   const videoInputFact = videoInput ? "video" : "none";
   if (config.dynamic) return { seconds: prepared.body.seconds, requests: 1, resolution, video_input: videoInputFact };
-  if (config.series === "E") return { requests: 1, resolution, video_input: videoInputFact };
+  if (["E", "H3_2K"].includes(config.series)) return { requests: 1, resolution, video_input: videoInputFact };
   const seconds = prepared.action === "edit_video" ? config.max : prepared.body.seconds;
   const facts = { seconds, resolution, video_input: videoInputFact };
   if (config.series === "F" || config.series === "G") {
@@ -562,7 +651,7 @@ export function buildQueryRequest(ctx) {
 function completionUsage(ctx, body) {
   const config = modelConfig(ctx.upstreamModel || ctx.model);
   const facts = {};
-  if (config.series === "E" || config.dynamic) return facts;
+  if (["E", "H3_2K"].includes(config.series) || config.dynamic) return facts;
   const metadata = body.metadata && typeof body.metadata === "object" ? body.metadata : {};
   const billing = metadata.billing && typeof metadata.billing === "object" ? metadata.billing : {};
   const requiresTokens =

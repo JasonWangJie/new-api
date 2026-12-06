@@ -613,7 +613,7 @@ func TestDramaVideoMediaAndOperations(t *testing.T) {
 		request                        map[string]any
 		wantReferences                 []any
 	}{
-		{"A ordinary image and video references", "seedance2.0-A", "create", "reference_to_video", map[string]any{"prompt": "@图片1 and @图2 follow @视频1 with @音频1", "reference_images": []any{"https://cdn.example/one.png", "https://cdn.example/two.png"}, "referenceVideos": []any{"https://cdn.example/motion.mp4"}, "referenceAudios": []any{"https://cdn.example/voice.mp3"}}, []any{map[string]any{"type": "image", "role": "reference", "source": "https://cdn.example/one.png"}, map[string]any{"type": "image", "role": "reference", "source": "https://cdn.example/two.png"}, map[string]any{"type": "video", "role": "reference", "source": "https://cdn.example/motion.mp4"}, map[string]any{"type": "audio", "role": "reference", "source": "https://cdn.example/voice.mp3"}}},
+		{"A ordinary references without prompt markers", "seedance2.0-A", "create", "reference_to_video", map[string]any{"reference_images": []any{"https://cdn.example/one.png", "https://cdn.example/two.png"}, "referenceVideos": []any{"https://cdn.example/motion.mp4"}, "referenceAudios": []any{"https://cdn.example/voice.mp3"}}, []any{map[string]any{"type": "image", "role": "reference", "source": "https://cdn.example/one.png"}, map[string]any{"type": "image", "role": "reference", "source": "https://cdn.example/two.png"}, map[string]any{"type": "video", "role": "reference", "source": "https://cdn.example/motion.mp4"}, map[string]any{"type": "audio", "role": "reference", "source": "https://cdn.example/voice.mp3"}}},
 		{"A 2.5 typed references", "seedance2.5-A", "create", "reference_to_video", map[string]any{"prompt": "@图1 walks in the rain", "references": []any{map[string]any{"type": "image", "role": "reference_image", "source": "https://cdn.example/person.png"}}}, []any{map[string]any{"type": "image", "role": "reference", "source": "https://cdn.example/person.png"}}},
 		{"A frame aliases infer Auto", "seedance2.0-A", "create", "first_last_frame", map[string]any{"first_image": "https://cdn.example/first.png", "last_image": "https://cdn.example/last.png"}, []any{map[string]any{"type": "image", "role": "first_frame", "source": "https://cdn.example/first.png"}, map[string]any{"type": "image", "role": "last_frame", "source": "https://cdn.example/last.png"}}},
 		{"A typed frames normalize Auto", "seedance2.0-A", "create", "first_last_frame", map[string]any{"aspect_ratio": "auto", "references": []any{map[string]any{"type": "image", "role": "first_frame", "source": "https://cdn.example/first.png"}, map[string]any{"type": "image", "role": "last_frame", "source": "https://cdn.example/last.png"}}}, []any{map[string]any{"type": "image", "role": "first_frame", "source": "https://cdn.example/first.png"}, map[string]any{"type": "image", "role": "last_frame", "source": "https://cdn.example/last.png"}}},
@@ -658,6 +658,7 @@ func TestDramaVideoMediaAndOperations(t *testing.T) {
 			})
 			require.NoError(t, err)
 			body := value.(map[string]any)["body"].(map[string]any)
+			assert.Equal(t, request["prompt"], body["prompt"])
 			encoded, err := common.Marshal(body["references"])
 			require.NoError(t, err)
 			var references []any
@@ -672,6 +673,31 @@ func TestDramaVideoMediaAndOperations(t *testing.T) {
 			}
 		})
 	}
+	t.Run("A 2.5 keeps all seven references when only five are mentioned", func(t *testing.T) {
+		const prompt = "使用 @图1、@图2、@图3、@图4 和 @图5"
+		images := make([]any, 7)
+		var wantReferences []any
+		for i := range images {
+			source := fmt.Sprintf("https://cdn.example/%d.png", i+1)
+			images[i] = source
+			wantReferences = append(wantReferences, map[string]any{"type": "image", "role": "reference", "source": source})
+		}
+		intent, err := decodeDramaVideoRequest(t, plugin, "seedance2.5-A", "create", map[string]any{
+			"prompt": prompt, "reference_images": images, "seconds": 30, "resolution": "720p",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "reference_to_video", intent["action"])
+		value, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+			"model": "seedance2.5-A", "action": intent["action"], "requestBody": intent["requestBody"],
+			"baseUrl": "https://upstream.example", "apiKey": "test-key",
+		})
+		require.NoError(t, err)
+		body := value.(map[string]any)["body"].(map[string]any)
+		assert.Equal(t, prompt, body["prompt"])
+		assert.Equal(t, wantReferences, body["references"])
+		assert.EqualValues(t, 30, body["seconds"])
+		assert.Equal(t, "720p", body["resolution"])
+	})
 	tooManyImages := make([]any, 10)
 	for i := range tooManyImages {
 		tooManyImages[i] = fmt.Sprintf("https://cdn.example/%d.png", i)
@@ -680,12 +706,6 @@ func TestDramaVideoMediaAndOperations(t *testing.T) {
 		name, model, errorText string
 		request                map[string]any
 	}{
-		{"A index zero", "seedance2.0-A", "reference index", map[string]any{"prompt": "@图0", "reference_images": []any{"https://cdn.example/a.png"}}},
-		{"A leading zero", "seedance2.0-A", "reference index", map[string]any{"prompt": "@图01", "reference_images": []any{"https://cdn.example/a.png"}}},
-		{"A index outside array", "seedance2.5-A", "reference index", map[string]any{"prompt": "@图片2", "reference_images": []any{"https://cdn.example/a.png"}}},
-		{"A negative index", "seedance2.5-A", "reference index", map[string]any{"prompt": "@视频-1", "reference_videos": []any{"https://cdn.example/a.mp4"}}},
-		{"A fractional index", "seedance2.5-A", "reference index", map[string]any{"prompt": "@图1.5", "reference_images": []any{"https://cdn.example/a.png"}}},
-		{"A unused reference", "seedance2.0-A", "Every A series reference", map[string]any{"reference_images": []any{"https://cdn.example/a.png"}}},
 		{"A first frame alone", "seedance2.0-A", "requires last_frame", map[string]any{"image": "https://cdn.example/a.png"}},
 		{"A fixed ratio with frames", "seedance2.0-A", "require aspect_ratio Auto", map[string]any{"image": "https://cdn.example/a.png", "last_frame": "https://cdn.example/b.png", "aspect_ratio": "16:9"}},
 		{"A mixed pinned and ordinary references", "seedance2.0-A", "cannot be mixed", map[string]any{"image": "https://cdn.example/a.png", "last_frame": "https://cdn.example/b.png", "reference_images": []any{"https://cdn.example/c.png"}}},
