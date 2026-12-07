@@ -583,6 +583,90 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			assert.EqualValues(t, 800, persisted.ResponseTime)
 		})
 	}
+	t.Run("configured asynchronous Seedream submits once and previews its 2K result", func(t *testing.T) {
+		const upstreamID = "i_seedream_fixture"
+		const credential = "aicreate-fixture-key"
+		for _, imageURLs := range [][]string{nil, references} {
+			var submissions, polls, downloads atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, credential, r.Header.Get("X-API-Key"))
+				switch r.URL.Path {
+				case "/api/v1/images":
+					submissions.Add(1)
+					assert.Equal(t, http.MethodPost, r.Method)
+					assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+					var body map[string]any
+					assert.NoError(t, common.DecodeJson(r.Body, &body))
+					expected := map[string]any{"model": "seedream-5.5", "prompt": prompt, "resolution": "2k", "ratio": "3:4", "n": 1}
+					if len(imageURLs) > 0 {
+						expected["images"] = imageURLs
+					}
+					encoded, err := common.Marshal(expected)
+					assert.NoError(t, err)
+					actual, err := common.Marshal(body)
+					assert.NoError(t, err)
+					assert.JSONEq(t, string(encoded), string(actual))
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = io.WriteString(w, `{"id":"`+upstreamID+`"}`)
+				case "/api/v1/images/" + upstreamID:
+					polls.Add(1)
+					assert.Equal(t, http.MethodGet, r.Method)
+					resultURL := "http://" + r.Host + "/files/image.png"
+					_, _ = io.WriteString(w, `{"status":"completed","urls":["`+resultURL+`"]}`)
+				case "/files/image.png":
+					downloads.Add(1)
+					w.Header().Set("Content-Type", "image/png")
+					_, _ = w.Write(pngBody.Bytes())
+				default:
+					assert.Failf(t, "unexpected upstream request", "%s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			channel := model.Channel{
+				Type: constant.ChannelTypeOpenAI, Models: "seedream-5.5", Key: credential,
+				BaseURL: &upstream.URL, Status: common.ChannelStatusEnabled,
+			}
+			channel.SetSetting(dto.ChannelSettings{ImageResolutionModelMapping: dto.ImageResolutionModelMapping{
+				"seedream-5.5": {"2K": "seedream-5.5"},
+			}})
+			channel.OtherSettings = `{"upstream_async":{"profiles":[{
+				"id":"aicreate-image","media_type":"image","models":["seedream-5.5"],"operations":["generate","edit"],
+				"submit":{"task_id_path":"id","request":{"method":"POST","path":"/api/v1/images","headers":{"X-API-Key":"{api_key}"},
+				"body":{"model":"{upstream_model}","prompt":"{request.prompt}","n":"{request.n}","images":"{request.image_urls}","ratio":"{request.aspect_ratio}","resolution":"2k"}}},
+				"poll":{"request":{"method":"GET","path":"/api/v1/images/{task_id}","headers":{"X-API-Key":"{api_key}"}},
+				"response":{"status_path":"status","status_values":{"succeeded":["completed"],"failed":["failed"]},"result_path":"urls",
+				"download_headers":{"X-API-Key":"{api_key}"}}}}]}}`
+			require.NoError(t, channel.ValidateSettings())
+			require.NoError(t, db.Create(&channel).Error)
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set("id", user.Id) })
+			router.GET("/test/:id/options", GetChannelTestOptions)
+			router.POST("/test/:id", RunInteractiveChannelTest)
+			path := "/test/" + strconv.Itoa(channel.Id)
+			options := httptest.NewRecorder()
+			router.ServeHTTP(options, httptest.NewRequest(http.MethodGet, path+"/options", nil))
+			require.Equal(t, http.StatusOK, options.Code)
+			modelOption := gjson.GetBytes(options.Body.Bytes(), "data.models.0")
+			assert.Equal(t, "image-generation", modelOption.Get("image_endpoint_types.0").String())
+			assert.JSONEq(t, `["2K"]`, modelOption.Get("image_resolutions").Raw)
+
+			body, err := common.Marshal(channelTestInput{Model: "seedream-5.5", Mode: channelTestModeImage, Prompt: prompt, ImageURLs: imageURLs, AspectRatio: "3:4"})
+			require.NoError(t, err)
+			request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			upstream.Close()
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			result := gjson.ParseBytes(recorder.Body.Bytes())
+			assert.True(t, result.Get("success").Bool(), recorder.Body.String())
+			assert.Equal(t, "data:image/png;base64,"+imageBase64, result.Get("data.image.data_url").String())
+			assert.Equal(t, "2K", result.Get("data.image.requested_resolution").String())
+			assert.EqualValues(t, 1, submissions.Load())
+			assert.EqualValues(t, 1, polls.Load())
+			assert.EqualValues(t, 1, downloads.Load())
+		}
+	})
 	t.Run("TabTab submits once and observes only the accepted task", func(t *testing.T) {
 		const receipt = `{"code":"OK","data":{"id":"tabtab-task-fixture","status":"processing"}}`
 		const success = `{"code":"OK","data":{"id":"tabtab-task-fixture","status":"succeeded","results":[{"url":"/files/image.png","mime_type":"image/png"}]}}`

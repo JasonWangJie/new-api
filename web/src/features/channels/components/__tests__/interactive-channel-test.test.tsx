@@ -236,6 +236,30 @@ it.each([
   }
 )
 
+it('uses the configured 2K image test tier when the model only offers 2K', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: { models: [{ ...imageModel, image_resolutions: ['2K'] }] },
+    },
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true },
+  })
+  renderTestPanel()
+
+  const resolution = await screen.findByRole('combobox', { name: 'Resolution' })
+  expect(resolution).toHaveTextContent('2K')
+  expect(resolution).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Start test' }))
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/test/42',
+    expect.objectContaining({ resolution: '2K' }),
+    expect.any(Object)
+  )
+})
+
 it('submits selected image dimensions and keeps the generated image specification tied to the completed test', async () => {
   const user = userEvent.setup()
   const src = 'data:image/png;base64,iVBORw0KGgo='

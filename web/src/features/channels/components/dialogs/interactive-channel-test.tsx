@@ -81,7 +81,7 @@ function interactiveTestMessage(
       )
     case 'channel_test_upstream_image_failed': {
       const summary = t('The upstream image task failed.')
-      return message === 'The TabTab image task failed'
+      return detail === summary || message === 'The TabTab image task failed'
         ? summary
         : `${summary}\n${detail}`
     }
@@ -111,7 +111,7 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
     Partial<Record<InteractiveChannelTestMode, string>>
   >({})
   const [referenceText, setReferenceText] = useState('')
-  const [resolution, setResolution] = useState('1K')
+  const [resolutionChoice, setResolution] = useState('1K')
   const [aspectRatio, setAspectRatio] = useState('16:9')
 
   const options = useQuery({
@@ -178,6 +178,16 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
 
   const chatEndpoints = model.chat_endpoint_types ?? []
   const imageEndpoints = model.image_endpoint_types ?? []
+  const imageResolutions = model.image_resolutions?.length
+    ? IMAGE_TEST_RESOLUTIONS.filter((option) =>
+        model.image_resolutions?.includes(option.value)
+      )
+    : IMAGE_TEST_RESOLUTIONS
+  const resolution =
+    imageResolutions.find((option) => option.value === resolutionChoice)
+      ?.value ??
+    imageResolutions[0]?.value ??
+    '1K'
   const modeOptions: { value: InteractiveChannelTestMode; label: string }[] = []
   if (chatEndpoints.length) {
     modeOptions.push({ value: 'chat', label: t('Chat') })
@@ -365,9 +375,9 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
               <ImageSelect
                 label={t('Resolution')}
                 value={resolution}
-                options={IMAGE_TEST_RESOLUTIONS}
+                options={imageResolutions}
                 onChange={setResolution}
-                disabled={test.isPending}
+                disabled={test.isPending || imageResolutions.length === 1}
               />
               <ImageSelect
                 label={t('Aspect Ratio')}

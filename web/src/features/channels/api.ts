@@ -303,7 +303,7 @@ export async function runInteractiveChannelTest(
     request,
     channelActionConfig({
       signal,
-      timeout: request.mode === 'image' ? 190_000 : 100_000,
+      timeout: request.mode === 'image' ? 370_000 : 100_000,
     })
   )
   return requireServerSuccess(response.data)

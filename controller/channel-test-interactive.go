@@ -51,7 +51,9 @@ type channelTestInput struct {
 	AspectRatio  string                `json:"aspect_ratio,omitempty"`
 	EndpointType constant.EndpointType `json:"endpoint_type"`
 	Stream       bool                  `json:"stream"`
-	requestID    string
+
+	requestID       string
+	imageReferences []string
 }
 
 type channelTestModelOptions struct {
@@ -59,6 +61,7 @@ type channelTestModelOptions struct {
 	DefaultMode        string                  `json:"default_mode"`
 	ChatEndpointTypes  []constant.EndpointType `json:"chat_endpoint_types,omitempty"`
 	ImageEndpointTypes []constant.EndpointType `json:"image_endpoint_types,omitempty"`
+	ImageResolutions   []string                `json:"image_resolutions,omitempty"`
 }
 
 type channelTestOutput struct {
@@ -79,23 +82,53 @@ type channelTestImage struct {
 
 // Interactive modes use the selected channel's protocol capabilities and model mapping.
 func interactiveChannelTestOptions(channel *model.Channel, modelName string) channelTestModelOptions {
-	options := channelTestModelOptions{Model: modelName}
 	if !supportsChannelTest(channel.Type) {
-		return options
+		return channelTestModelOptions{Model: modelName}
 	}
 	mappedModel, err := service.ResolveImageChannelUpstreamModel(*channel, modelName)
 	if err != nil {
+		return channelTestModelOptions{Model: modelName}
+	}
+	options := interactiveChannelTestOptionsForModel(channel, modelName, mappedModel)
+	rules := channel.GetSetting().ImageResolutionModelMapping[modelName]
+	if len(rules) == 0 {
 		return options
 	}
+	options.ImageEndpointTypes = nil
+	for _, resolution := range []string{"1K", "2K", "4K"} {
+		if target := rules[resolution]; target != "" {
+			mapped := interactiveChannelTestOptionsForModel(channel, modelName, target)
+			if len(mapped.ImageEndpointTypes) == 0 {
+				continue
+			}
+			options.ImageResolutions = append(options.ImageResolutions, resolution)
+			for _, endpoint := range mapped.ImageEndpointTypes {
+				if !slices.Contains(options.ImageEndpointTypes, endpoint) {
+					options.ImageEndpointTypes = append(options.ImageEndpointTypes, endpoint)
+				}
+			}
+		}
+	}
+	if len(options.ImageEndpointTypes) > 0 && options.DefaultMode == "" {
+		options.DefaultMode = channelTestModeImage
+	}
+	if len(options.ImageEndpointTypes) == 0 && options.DefaultMode == channelTestModeImage {
+		options.DefaultMode = ""
+		if len(options.ChatEndpointTypes) > 0 {
+			options.DefaultMode = channelTestModeChat
+		}
+	}
+	return options
+}
+
+func interactiveChannelTestOptionsForModel(channel *model.Channel, modelName, mappedModel string) channelTestModelOptions {
+	options := channelTestModelOptions{Model: modelName}
 	channelSettings := channel.GetOtherSettings()
 	if channel.Type == constant.ChannelTypeTabTab {
 		if service.TabtabImageCapability(mappedModel, channelSettings.TabtabImageModelProfiles).Generate {
 			options.DefaultMode = channelTestModeImage
 			options.ImageEndpointTypes = []constant.EndpointType{constant.EndpointTypeImageGeneration}
 		}
-		return options
-	}
-	if channelSettings.UpstreamAsync.HasMatch(dto.UpstreamAsyncMediaImage, mappedModel, "generate") {
 		return options
 	}
 	if channel.Type == constant.ChannelTypeNewAPI && channel.GetSetting().TianyueMediaCompatibility &&
@@ -123,6 +156,13 @@ func interactiveChannelTestOptions(channel *model.Channel, modelName string) cha
 	}
 	modelLower := strings.ToLower(mappedModel)
 	explicitImage := slices.Contains(endpoints, constant.EndpointTypeImageGeneration)
+	if channelSettings.UpstreamAsync.HasMatch(dto.UpstreamAsyncMediaImage, mappedModel, dto.UpstreamAsyncOperationGenerate) {
+		if capability.OpenAICompatibleRequest && capability.Generate && (!advanced || explicitImage) {
+			options.DefaultMode = channelTestModeImage
+			options.ImageEndpointTypes = []constant.EndpointType{constant.EndpointTypeImageGeneration}
+		}
+		return options
+	}
 	declaredImage := capability.Generate && capability.DeclaresModel(mappedModel)
 	if (explicitImage || !advanced && declaredImage) && capability.Generate {
 		options.DefaultMode = channelTestModeImage
@@ -223,18 +263,15 @@ func RunInteractiveChannelTest(c *gin.Context) {
 	}
 	if input.Mode == channelTestModeImage {
 		input.Resolution = strings.ToUpper(strings.TrimSpace(input.Resolution))
-		if input.Resolution == "" {
-			input.Resolution = "1K"
-		}
 		input.AspectRatio = strings.ToLower(strings.TrimSpace(input.AspectRatio))
 		if input.AspectRatio == "" {
 			input.AspectRatio = "16:9"
 		}
-		if !slices.Contains([]string{"1K", "2K", "4K"}, input.Resolution) {
+		if input.Resolution != "" && !slices.Contains([]string{"1K", "2K", "4K"}, input.Resolution) {
 			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Image test resolution must be 1K, 2K or 4K"})
 			return
 		}
-		if _, err := service.MapOpenAIImageDimensions(input.Resolution, input.AspectRatio); err != nil {
+		if _, err := service.MapOpenAIImageDimensions("1K", input.AspectRatio); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Unsupported image test aspect ratio"})
 			return
 		}
@@ -279,7 +316,15 @@ func RunInteractiveChannelTest(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Model is not configured on this channel"})
 		return
 	}
+	options := interactiveChannelTestOptions(channel, input.Model)
+	timeout := 90 * time.Second
 	if input.Mode == channelTestModeImage {
+		if input.Resolution == "" {
+			input.Resolution = "1K"
+			if len(options.ImageResolutions) > 0 {
+				input.Resolution = options.ImageResolutions[0]
+			}
+		}
 		mapped, available, err := service.ImageChannelForResolution(*channel, input.Model, input.Resolution)
 		if err != nil {
 			common.ApiError(c, err)
@@ -290,6 +335,19 @@ func RunInteractiveChannelTest(c *gin.Context) {
 			return
 		}
 		channel = &mapped
+		mappedModel, err := service.ResolveImageChannelUpstreamModel(*channel, input.Model)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		options = interactiveChannelTestOptionsForModel(channel, input.Model, mappedModel)
+		timeout = 180 * time.Second
+		profiles := channel.GetOtherSettings().UpstreamAsync
+		if slices.Contains(options.ImageEndpointTypes, constant.EndpointTypeImageGeneration) &&
+			(profiles.HasMatch(dto.UpstreamAsyncMediaImage, mappedModel, interactiveChannelImageOperation(&input)) ||
+				profiles.HasMatch(dto.UpstreamAsyncMediaImage, mappedModel, dto.UpstreamAsyncOperationGenerate)) {
+			timeout = 360 * time.Second
+		}
 	}
 	if len(input.ImageURLs) > 0 {
 		limit := min(service.DefaultImageRuntimeConfig().MaxReferences, channel.GetImageMaxReferenceImages())
@@ -298,12 +356,9 @@ func RunInteractiveChannelTest(c *gin.Context) {
 			return
 		}
 	}
-	options := interactiveChannelTestOptions(channel, input.Model)
 	endpoints := options.ChatEndpointTypes
-	timeout := 90 * time.Second
 	if input.Mode == channelTestModeImage {
 		endpoints = options.ImageEndpointTypes
-		timeout = 180 * time.Second
 		input.Stream = false
 	}
 	if len(endpoints) == 0 || (input.EndpointType != "" && !slices.Contains(endpoints, input.EndpointType)) {
@@ -496,6 +551,7 @@ func prepareInteractiveChannelTestReferences(c *gin.Context, info *relaycommon.R
 				references = append(references, image.DataURL())
 			}
 		}
+		input.imageReferences = references
 		switch capability.ReferenceField {
 		case "image":
 			var err error
@@ -509,9 +565,6 @@ func prepareInteractiveChannelTestReferences(c *gin.Context, info *relaycommon.R
 		info.RelayMode = relayconstant.RelayModeImagesEdits
 		info.RequestURLPath = "/v1/images/edits"
 		c.Request.URL.Path = info.RequestURLPath
-		if info.ChannelOtherSettings.UpstreamAsync.HasMatch(dto.UpstreamAsyncMediaImage, info.UpstreamModelName, dto.UpstreamAsyncOperationEdit) {
-			return errors.New("The selected channel model requires an asynchronous image editing endpoint")
-		}
 		if capability.EditFormat == "multipart" {
 			if info.ChannelType == constant.ChannelTypeReplicate && len(input.ImageURLs) != 1 {
 				return errors.New("The selected channel model accepts one reference image")

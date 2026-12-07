@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/volcengine"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -337,6 +338,28 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 
 	adaptor.Init(info)
+	var asyncImageProfile *dto.UpstreamAsyncProfile
+	if interactive != nil && interactive.Mode == channelTestModeImage {
+		if channel.Type == constant.ChannelTypeTabTab {
+			asyncImageProfile = service.TabtabAsyncImageProfile(info.UpstreamModelName)
+		} else {
+			operation := interactiveChannelImageOperation(interactive)
+			if relayFormat == types.RelayFormatGemini {
+				operation = dto.UpstreamAsyncOperationGenerate
+			}
+			asyncImageProfile, _ = info.ChannelOtherSettings.UpstreamAsync.Match(dto.UpstreamAsyncMediaImage, info.UpstreamModelName, operation)
+			if asyncImageProfile == nil && len(interactive.ImageURLs) > 0 {
+				asyncImageProfile, _ = info.ChannelOtherSettings.UpstreamAsync.Match(dto.UpstreamAsyncMediaImage, info.UpstreamModelName, dto.UpstreamAsyncOperationGenerate)
+			}
+			if asyncImageProfile != nil {
+				provider, supported := adaptor.(relaychannel.ImageCapabilityProvider)
+				if relayFormat != types.RelayFormatOpenAIImage || !supported || !provider.ImageCapability(info.UpstreamModelName).OpenAICompatibleRequest {
+					err := errors.New("The selected channel model requires an asynchronous image editing endpoint")
+					return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed)}
+				}
+			}
+		}
+	}
 	if interactive != nil && len(interactive.ImageURLs) > 0 {
 		if err := prepareInteractiveChannelTestReferences(c, info, adaptor, interactive); err != nil {
 			return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed)}
@@ -501,8 +524,8 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 				newAPIError: types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid),
 			}
 		}
-		if channel.Type == constant.ChannelTypeTabTab {
-			output, err := runInteractiveTabtabImageTest(c, info, interactive, jsonData)
+		if asyncImageProfile != nil {
+			output, err := runInteractiveAsyncImageTest(c, info, adaptor, interactive, asyncImageProfile, jsonData)
 			if err != nil {
 				return testResult{context: c, localErr: err, newAPIError: err}
 			}

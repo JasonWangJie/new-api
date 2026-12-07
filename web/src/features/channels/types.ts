@@ -277,6 +277,7 @@ export interface InteractiveChannelTestModel {
   default_mode?: InteractiveChannelTestMode | ''
   chat_endpoint_types?: string[]
   image_endpoint_types?: string[]
+  image_resolutions?: string[]
 }
 
 export interface InteractiveChannelTestRequest {
