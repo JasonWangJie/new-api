@@ -444,6 +444,17 @@ func ProcessAsyncMediaJob(parent context.Context, job model.AsyncMediaJob, cfg M
 		if task.Status != model.TaskStatusSuccess {
 			return nil
 		}
+		if len(task.PrivateData.UpstreamVideoArtifacts) > 0 {
+			if job.BillingStatus == "failed" {
+				return nil
+			}
+			if task.PrivateData.DurableBilling && !task.PrivateData.SubmitAccountingRecorded {
+				updates["billing_status"] = "reserved"
+				return nil
+			}
+			updates["storage_status"], updates["status"], updates["error_message"], updates["next_attempt_at"] = "upstream", "succeeded", "", 0
+			return nil
+		}
 		if job.Status != "submitted" || (job.StorageStatus != "ready" && job.StorageStatus != "saving" && job.StorageStatus != "failed") {
 			// Release the submit/status lease before entering the download pool.
 			updates["storage_status"], updates["next_attempt_at"] = "ready", 0
@@ -484,7 +495,7 @@ func ProcessAsyncMediaJob(parent context.Context, job model.AsyncMediaJob, cfg M
 			}
 			var storageErr *os.PathError
 			fallbackAllowed := errors.Is(err, ErrAsyncMediaDownloadTransport) || errors.As(err, &storageErr)
-			if fallbackAllowed && job.StorageRetries >= cfg.StorageRetries && PublicUpstreamAsyncVideoResultURL(&task) != "" {
+			if task.PrivateData.ResultDeliveryFallback == "" && fallbackAllowed && job.StorageRetries >= cfg.StorageRetries && PublicUpstreamAsyncVideoResultURL(&task) != "" {
 				if task.PrivateData.ResultURL != previousResultURL {
 					updated := model.DB.WithContext(ctx).Model(&model.Task{}).Where("id = ? AND status = ? AND attempt_generation = ?", task.ID, model.TaskStatusSuccess, task.AttemptGeneration).Update("private_data", task.PrivateData)
 					if updated.Error != nil || updated.RowsAffected != 1 {

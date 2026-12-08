@@ -451,6 +451,7 @@ export const channelFormSchema = z
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
+    prefer_upstream_async_result: z.boolean().optional(),
     // Upstream model update settings (stored in settings JSON)
     image_upscale_enabled: z.boolean().optional(),
     upstream_model_update_check_enabled: z.boolean().optional(),
@@ -721,6 +722,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_beta_query: false,
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
+  prefer_upstream_async_result: false,
   image_upscale_enabled: false,
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
@@ -875,6 +877,7 @@ export function transformChannelToFormDefaults(
   let claudeBetaQuery = false
   let ollamaOpenAIChat = false
   let disableTaskPollingSleep = false
+  let preferUpstreamAsyncResult = false
   let imageUpscaleEnabled = false
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
@@ -898,6 +901,7 @@ export function transformChannelToFormDefaults(
       claudeBetaQuery = parsed.claude_beta_query === true
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
+      preferUpstreamAsyncResult = parsed.prefer_upstream_async_result === true
       imageUpscaleEnabled =
         channel.type === CHANNEL_TYPE_OPENAI &&
         parsed.image_upscale_enabled === true
@@ -971,6 +975,7 @@ export function transformChannelToFormDefaults(
     claude_beta_query: claudeBetaQuery,
     ollama_openai_chat: ollamaOpenAIChat,
     disable_task_polling_sleep: disableTaskPollingSleep,
+    prefer_upstream_async_result: preferUpstreamAsyncResult,
     image_upscale_enabled: imageUpscaleEnabled,
     allow_safety_identifier: allowSafetyIdentifier,
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
@@ -1206,6 +1211,11 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
 
   settingsObj.disable_task_polling_sleep =
     formData.disable_task_polling_sleep === true
+  if (formData.prefer_upstream_async_result === true) {
+    settingsObj.prefer_upstream_async_result = true
+  } else {
+    delete settingsObj.prefer_upstream_async_result
+  }
 
   // Upstream model update settings (for model-fetchable channel types)
   if (MODEL_FETCHABLE_TYPES.has(formData.type)) {

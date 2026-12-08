@@ -285,6 +285,7 @@ func settleTaskBilling(ctx context.Context, task *Task, fromStatus TaskStatus, a
 			updated.Quota = 0
 			updated.Data = nil
 			updated.PrivateData.ResultURL = ""
+			updated.PrivateData.UpstreamVideoArtifacts = nil
 			updated.PrivateData.PluginState = nil
 			updated.PrivateData.UpstreamAsyncResponse = nil
 			delta = -reservedQuota

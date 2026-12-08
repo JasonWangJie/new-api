@@ -1734,7 +1734,7 @@ func PersistAsyncVideo(ctx context.Context, job model.AsyncMediaJob, task *model
 				task.PrivateData.ResultURL = result.Url
 			}
 		}
-		if _, err := service.CaptureAsyncMediaOutput(ctx, task); err != nil {
+		if err := service.SpoolAsyncMediaOutput(ctx, job, task); err != nil {
 			return err
 		}
 	}

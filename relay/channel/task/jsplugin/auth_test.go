@@ -1,6 +1,7 @@
 package jsplugin
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +23,7 @@ func TestOAuth2JWTAuthCachesAndRefreshes(t *testing.T) {
 	original := acquireAccessToken
 	t.Cleanup(func() { acquireAccessToken = original; pluginAuthCache = sync.Map{} })
 	calls := 0
-	acquireAccessToken = func(_ vertexcore.Credentials, _ string) (string, error) {
+	acquireAccessToken = func(_ context.Context, _ vertexcore.Credentials, _ string) (string, error) {
 		calls++
 		return fmt.Sprintf("token-%d", calls), nil
 	}
@@ -47,7 +48,7 @@ func TestOAuth2JWTContextDoesNotExposeServiceAccountKey(t *testing.T) {
 	pluginAuthCache = sync.Map{}
 	original := acquireAccessToken
 	t.Cleanup(func() { acquireAccessToken = original; pluginAuthCache = sync.Map{} })
-	acquireAccessToken = func(_ vertexcore.Credentials, _ string) (string, error) {
+	acquireAccessToken = func(_ context.Context, _ vertexcore.Credentials, _ string) (string, error) {
 		return "access-token", nil
 	}
 	credentials, err := common.Marshal(vertexcore.Credentials{ProjectID: "project", ClientEmail: "a@example.com", PrivateKey: "secret"})

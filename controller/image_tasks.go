@@ -562,11 +562,17 @@ func GetImageTask(c *gin.Context, admin bool) {
 		}
 		events = visible
 	}
-	for i := range events {
-		if !admin || events[i].EventType == "upstream_result_received" {
-			events[i].Message = ""
+	visibleEvents := events[:0]
+	for _, event := range events {
+		if !admin && event.EventType == model.ImageResultDeliveryFallbackEvent {
+			continue
 		}
+		if !admin || event.EventType == "upstream_result_received" {
+			event.Message = ""
+		}
+		visibleEvents = append(visibleEvents, event)
 	}
+	events = visibleEvents
 	results := make([]gin.H, 0)
 	if task.ResultsAvailable() && !resultExpired && task.ResultSource != model.ImageResultSourceUpstream {
 		var saved []model.AsyncImageResult

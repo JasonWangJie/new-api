@@ -136,6 +136,7 @@ export interface ChannelOtherSettings {
   upstream_model_update_last_detected_models?: string[]
   advanced_custom?: AdvancedCustomConfig
   upstream_async?: UpstreamAsyncConfig
+  prefer_upstream_async_result?: boolean
   tabtab_image_model_profiles?: Record<string, string>
 }
 

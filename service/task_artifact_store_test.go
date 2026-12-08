@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -53,6 +54,54 @@ func TestDisabledTaskArtifactStoreHasNoStorageBehavior(t *testing.T) {
 }
 
 var _ TaskArtifactStore = disabledArtifactStore{}
+
+func TestAsyncResultRedirectInspectsHeadersOnly(t *testing.T) {
+	const token = "fixture-channel-credential"
+	const link = "https://8.8.4.4/video.mp4?sig=one%2Btwo&key=asset"
+	origin, err := url.Parse("https://provider.example/content")
+	require.NoError(t, err)
+	for _, sample := range []struct {
+		name     string
+		location string
+		status   int
+		want     string
+	}{
+		{name: "public redirect preserves signature", location: link, status: 302, want: link},
+		{name: "authenticated content stream", status: 200},
+		{name: "redirect to private address", location: "https://127.0.0.1/output.mp4", status: 302},
+		{name: "same-origin redirect", location: "/content2", status: 307},
+		{name: "redirect containing channel credential", location: "https://8.8.4.4/output.mp4?secret=" + token, status: 302},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			body := strings.NewReader("unread upstream response body")
+			calls := 0
+			transport := mediaInputRoundTripper(func(request *http.Request) (*http.Response, error) {
+				calls++
+				assert.Equal(t, origin.String(), request.URL.String())
+				assert.Equal(t, "Bearer "+token, request.Header.Get("Authorization"))
+				return &http.Response{StatusCode: sample.status, Header: http.Header{"Location": {sample.location}}, Body: io.NopCloser(body), Request: request}, nil
+			})
+			result, err := upstreamAsyncResultRedirect(t.Context(), &http.Client{Transport: transport}, origin, map[string]string{"Authorization": "Bearer " + token}, token)
+			assert.Equal(t, sample.want, result)
+			if sample.want == "" {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, 1, calls, "the result host must not receive a request or the channel credential")
+			assert.EqualValues(t, body.Size(), body.Len(), "the upstream body must remain unread")
+		})
+	}
+	t.Run("cancelled link budget refuses public results", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		result, err := ResolveUpstreamAsyncResultURL(ctx, &types.TaskContentRequest{
+			URL: link, Method: http.MethodGet, Credentialless: true,
+		}, origin.String(), "", token)
+		assert.ErrorIs(t, err, errAsyncResultLinkInvalid)
+		assert.Empty(t, result)
+	})
+}
 
 func TestLocalMediaStorageAndRecovery(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "media.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})

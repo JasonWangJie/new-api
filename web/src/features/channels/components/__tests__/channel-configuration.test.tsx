@@ -2302,6 +2302,42 @@ test.each([
   }
 )
 
+test.each([false, true])(
+  'toggles async result delivery for the edited channel when upstream preference is %s',
+  async (preferUpstream) => {
+    editingChannel = {
+      ...editingChannel,
+      settings: JSON.stringify({
+        custom_vendor_setting: true,
+        ...(preferUpstream ? { prefer_upstream_async_result: true } : {}),
+      }),
+    }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+    const control = screen.getByRole('checkbox', {
+      name: 'Download and save results on this site',
+    })
+    expect(control).toHaveAttribute('aria-checked', String(!preferUpstream))
+    control.focus()
+    await user.keyboard(' ')
+    expect(control).toHaveAttribute('aria-checked', String(preferUpstream))
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const payload = put.mock.calls[0]?.[1] as { id: number; settings: string }
+    expect(payload.id).toBe(editingChannel.id)
+    const settings = JSON.parse(payload.settings)
+    expect(settings.custom_vendor_setting).toBe(true)
+    expect(settings.prefer_upstream_async_result).toBe(
+      preferUpstream ? undefined : true
+    )
+  }
+)
+
 test('saves an actual video seconds path in channel settings', async () => {
   editingChannel = {
     ...editingChannel,

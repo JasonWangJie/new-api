@@ -22,6 +22,20 @@ func ImageUpscalePricingConfigured(modelName string) bool {
 	return ok && billing_setting.ValidateImageUpscalePricing(expression) == nil
 }
 
+func AsyncImageCanBillWithoutOutputSize(request AsyncImageRequest, snapshot *billingexpr.BillingSnapshot) bool {
+	if request.Kind == AsyncImageKindUpscale {
+		return false
+	}
+	if snapshot == nil || snapshot.BillingMode != "tiered_expr" {
+		return true
+	}
+	_, _, nativeSize := imageDimensions(request.Size)
+	sizeKnown := request.Platform == "openai" && request.Size != "" && request.Size != "auto"
+	resolutionKnown := request.ExplicitTier && request.Resolution != "" && request.Resolution != "AUTO" ||
+		!request.ExplicitTier && request.Platform == "openai" && nativeSize
+	return !billingexpr.ImagePricingNeedsOutputSize(snapshot.ExprString, sizeKnown, resolutionKnown)
+}
+
 // FixAsyncImageBill evaluates the captured price configuration exactly once.
 // It has no debit, log-store write, or additive cache update. An expression
 // failure is an error rather than a fallback to an estimated reservation.

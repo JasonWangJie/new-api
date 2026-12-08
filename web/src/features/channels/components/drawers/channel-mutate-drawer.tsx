@@ -69,6 +69,7 @@ import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Form,
   FormControl,
@@ -312,6 +313,7 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_beta_query',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
+  'prefer_upstream_async_result',
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
   'upstream_model_update_ignored_models',
@@ -2348,6 +2350,33 @@ export function ChannelMutateDrawer({
         )}
       />
 
+      <FormField
+        control={form.control}
+        name='prefer_upstream_async_result'
+        render={({ field }) => (
+          <FormItem className='flex items-start gap-3 rounded-lg border p-4'>
+            <FormControl>
+              <Checkbox
+                className='mt-0.5'
+                checked={field.value !== true}
+                disabled={sensitiveLocked}
+                onCheckedChange={(checked) => field.onChange(!checked)}
+              />
+            </FormControl>
+            <div className='space-y-1'>
+              <FormLabel>
+                {t('Download and save results on this site')}
+              </FormLabel>
+              <FormDescription>
+                {t(
+                  'Applies to sync and async image results and async video results on this channel. Uncheck to use eligible upstream links.'
+                )}
+              </FormDescription>
+              <FormMessage />
+            </div>
+          </FormItem>
+        )}
+      />
       {currentType !== CHANNEL_TYPE_TABTAB && (
         <div className='rounded-lg border p-4'>
           <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
@@ -2371,7 +2400,7 @@ export function ChannelMutateDrawer({
               </div>
               <p className='text-muted-foreground text-xs'>
                 {t(
-                  'Dynamically extract an upstream task ID, poll its status, and collect local image or video results.'
+                  'Dynamically extract an upstream task ID, poll its status, and read image or video results.'
                 )}
               </p>
             </div>

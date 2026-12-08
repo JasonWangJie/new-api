@@ -106,7 +106,7 @@ function VideoResult(props: VideoResultProps) {
           variant='outline'
           size='sm'
           nativeButton={false}
-          render={<a href={mediaUrl} download />}
+          render={<a href={mediaUrl} download rel='noreferrer' />}
         >
           {t('Download')}
         </Button>
@@ -138,14 +138,14 @@ export function VideoResults(props: {
       {props.results.map((result) =>
         result.authenticated ? (
           <AuthenticatedVideoResult
-            key={result.id}
+            key={result.key ?? result.id}
             result={result}
             onRefresh={props.onRefresh}
             onRefreshUpstream={props.onRefreshUpstream}
           />
         ) : (
           <VideoResult
-            key={result.id}
+            key={result.key ?? result.id}
             result={result}
             onRefresh={props.onRefresh}
             onRefreshUpstream={props.onRefreshUpstream}

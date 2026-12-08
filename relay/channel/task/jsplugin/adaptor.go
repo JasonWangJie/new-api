@@ -1158,7 +1158,11 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 }
 
 func (a *TaskAdaptor) ListArtifacts(task *model.Task) ([]channel.TaskArtifact, error) {
-	artifacts, err := a.listPluginArtifacts(task)
+	return a.ListArtifactsContext(context.Background(), task)
+}
+
+func (a *TaskAdaptor) ListArtifactsContext(ctx context.Context, task *model.Task) ([]channel.TaskArtifact, error) {
+	artifacts, err := a.listPluginArtifacts(ctx, task)
 	if err != nil || len(artifacts) > 0 {
 		return artifacts, err
 	}
@@ -1168,15 +1172,15 @@ func (a *TaskAdaptor) ListArtifacts(task *model.Task) ([]channel.TaskArtifact, e
 	return artifacts, nil
 }
 
-func (a *TaskAdaptor) listPluginArtifacts(task *model.Task) ([]channel.TaskArtifact, error) {
-	if !a.hasHook(context.Background(), "listArtifacts") {
+func (a *TaskAdaptor) listPluginArtifacts(ctx context.Context, task *model.Task) ([]channel.TaskArtifact, error) {
+	if !a.hasHook(ctx, "listArtifacts") {
 		return nil, nil
 	}
-	ctx, err := taskArtifactContext(task)
+	input, err := taskArtifactContext(task)
 	if err != nil {
 		return nil, err
 	}
-	value, err := a.plugin.Engine.Call(context.Background(), "listArtifacts", ctx)
+	value, err := a.plugin.Engine.Call(ctx, "listArtifacts", input)
 	if err != nil {
 		return nil, fmt.Errorf("plugin artifact listing failed")
 	}
@@ -1184,8 +1188,12 @@ func (a *TaskAdaptor) listPluginArtifacts(task *model.Task) ([]channel.TaskArtif
 }
 
 func (a *TaskAdaptor) BuildContentRequest(task *model.Task, artifactKey string, clientRequest channel.TaskArtifactClientRequest) (*channel.TaskContentRequest, error) {
+	return a.BuildContentRequestContext(context.Background(), task, artifactKey, clientRequest)
+}
+
+func (a *TaskAdaptor) BuildContentRequestContext(ctx context.Context, task *model.Task, artifactKey string, clientRequest channel.TaskArtifactClientRequest) (*channel.TaskContentRequest, error) {
 	if task != nil && task.PrivateData.UpstreamAsync != nil {
-		pluginArtifacts, err := a.listPluginArtifacts(task)
+		pluginArtifacts, err := a.listPluginArtifacts(ctx, task)
 		if err != nil {
 			return nil, err
 		}
@@ -1197,7 +1205,7 @@ func (a *TaskAdaptor) BuildContentRequest(task *model.Task, artifactKey string, 
 			return a.buildUpstreamAsyncContentRequest(task, artifactKey)
 		}
 	}
-	if !a.hasHook(context.Background(), "buildContentRequest") {
+	if !a.hasHook(ctx, "buildContentRequest") {
 		return nil, nil
 	}
 	if a.info == nil {
@@ -1206,29 +1214,29 @@ func (a *TaskAdaptor) BuildContentRequest(task *model.Task, artifactKey string, 
 	if !taskArtifactKeyPattern.MatchString(artifactKey) {
 		return nil, fmt.Errorf("invalid artifact key")
 	}
-	ctx, err := taskArtifactContext(task)
+	input, err := taskArtifactContext(task)
 	if err != nil {
 		return nil, err
 	}
-	ctx["upstreamTaskId"] = task.GetUpstreamTaskID()
-	ctx["artifactKey"] = artifactKey
-	ctx["baseUrl"] = a.info.ChannelBaseUrl
-	ctx["clientRequest"] = jsonValue(clientRequest)
+	input["upstreamTaskId"] = task.GetUpstreamTaskID()
+	input["artifactKey"] = artifactKey
+	input["baseUrl"] = a.info.ChannelBaseUrl
+	input["clientRequest"] = jsonValue(clientRequest)
 	proxy := a.info.ChannelSetting.Proxy
 	key := a.info.ApiKey
 	if task.PrivateData.Key != "" {
 		key = task.PrivateData.Key
 	}
-	auth, err := resolveAuth(a.plugin.Meta.Auth, key, proxy)
+	auth, err := resolveAuthContext(ctx, a.plugin.Meta.Auth, key, proxy)
 	if err != nil {
 		return nil, err
 	}
-	ctx["auth"] = auth
-	ctx["authHeader"] = auth["authHeader"]
+	input["auth"] = auth
+	input["authHeader"] = auth["authHeader"]
 	if a.plugin.Meta.Auth.Type == "" || a.plugin.Meta.Auth.Type == "none" || a.plugin.Meta.Auth.Type == "api_key" {
-		ctx["apiKey"] = key
+		input["apiKey"] = key
 	}
-	value, err := a.plugin.Engine.Call(context.Background(), "buildContentRequest", ctx)
+	value, err := a.plugin.Engine.Call(ctx, "buildContentRequest", input)
 	if err != nil {
 		return nil, err
 	}

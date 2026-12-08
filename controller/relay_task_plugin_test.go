@@ -114,6 +114,7 @@ export function buildSubmitRequest(ctx){return {method:"POST",url:ctx.baseUrl+%q
 		setting := fmt.Sprintf(`{"task_plugin_key":%q}`, key)
 		mapping := fmt.Sprintf(`{%q:%q}`, publicModel, target)
 		channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: key, Status: common.ChannelStatusEnabled, Models: publicModel, Group: "default", Key: key + "-key", Setting: &setting, ModelMapping: &mapping}
+		channel.SetOtherSettings(relaydto.ChannelOtherSettings{PreferUpstreamAsyncResult: index == 1})
 		require.NoError(t, db.Create(&channel).Error)
 		require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Group: "default", Model: publicModel, Enabled: true}).Error)
 		channels = append(channels, channel)
@@ -247,6 +248,14 @@ export function buildSubmitRequest(ctx){return {method:"POST",url:ctx.baseUrl+%q
 	require.NoError(t, service.SelectVideoRecoveryChannel(t.Context(), &job, &task, &frozen))
 	assert.Equal(t, plugins[1].Meta.Key, job.Provider)
 	assert.Equal(t, constant.TaskPlatform(plugins[1].Meta.Key), task.Platform)
+	var originalChannel model.Channel
+	require.NoError(t, db.First(&originalChannel, channels[0].Id).Error)
+	assert.False(t, originalChannel.GetOtherSettings().PreferUpstreamAsyncResult)
+	replacementChannel, err := service.FrozenAsyncMediaChannel(t.Context(), &task)
+	require.NoError(t, err)
+	require.NotNil(t, replacementChannel)
+	assert.Equal(t, channels[1].Id, replacementChannel.Id)
+	assert.True(t, replacementChannel.GetOtherSettings().PreferUpstreamAsyncResult)
 	assert.Equal(t, "vendor-model-1", task.Properties.UpstreamModelName)
 	assert.Equal(t, plugins[0].Meta.Key, task.PrivateData.Execution.TaskPlugin.Key)
 	assert.Equal(t, plugins[1].Meta.Key, task.PrivateData.CurrentAttempt.PluginKey)

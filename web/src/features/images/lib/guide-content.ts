@@ -413,6 +413,12 @@ export function asyncImageGuide(
           'Local image and video links use /v1/media/files/. Image results may instead use configured image-host links or eligible upstream links, selected independently for each image. Use each complete returned URL and allow redirects. Expired results may retain a successful task status while returning empty data.'
         ),
         t(
+          'Some channels deliver upstream links after settlement without storing files here. Upstream links follow the provider retention and access rules. Save the files you need promptly.'
+        ),
+        t(
+          'This also applies when an upstream image request finishes synchronously and returns URLs. Standard non-streaming image endpoints return data[].url in the same response.'
+        ),
+        t(
           'Image result entries provide a URL; video entries may include content_type, byte_size and other metadata. Do not require video-only fields on image responses.'
         ),
       ],

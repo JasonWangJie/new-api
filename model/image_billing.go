@@ -97,7 +97,7 @@ func stageAsyncImageOutput(ctx context.Context, task AsyncImageTask, images []As
 		}
 		status, source, resultCount, progress := ImageTaskUpstreamSucceeded, "", 0, 65
 		if len(urls) > 0 {
-			if task.UpstreamTaskId == "" {
+			if task.UpstreamTaskId == "" && task.UpstreamSucceededAt == 0 {
 				return ErrImageConflict
 			}
 			status, source, resultCount, progress = ImageTaskBillingPending, ImageResultSourceUpstream, count, 85
@@ -147,7 +147,7 @@ func stageAsyncImageOutput(ctx context.Context, task AsyncImageTask, images []As
 		}
 		eventKey := common.GetUUID()
 		var received int64
-		if task.UpstreamTaskId != "" {
+		if task.UpstreamTaskId != "" || len(urls) > 0 {
 			if err := tx.Model(&AsyncImageEvent{}).Where("task_id = ? AND event_type = ?", task.TaskId, upstreamImageResultEvent).Count(&received).Error; err != nil {
 				return err
 			}

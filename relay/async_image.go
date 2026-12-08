@@ -40,6 +40,7 @@ type asyncImageResponseWriter struct {
 	Status  int
 	Body    bytes.Buffer
 	Limit   int64
+	Err     error
 }
 
 const (
@@ -60,7 +61,8 @@ func (writer *asyncImageResponseWriter) Write(data []byte) (int, error) {
 		writer.Status = http.StatusOK
 	}
 	if int64(writer.Body.Len())+int64(len(data)) > writer.Limit {
-		return 0, errors.New("async image response byte limit exceeded")
+		writer.Err = errors.New("image response byte limit exceeded")
+		return 0, writer.Err
 	}
 	return writer.Body.Write(data)
 }
@@ -1086,7 +1088,46 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 	var images []service.ImageBytes
 	var upstreamURLs []string
 	var err error
-	if completion.Profile != nil && completion.Profile.ID == constant.HuahuoImagePluginKey && info.ChannelType == constant.ChannelTypeTaskPlugin && info.ChannelSetting.TaskPluginKey == constant.HuahuoImagePluginKey {
+	billingRequest := request
+	if request.MixedRouting != nil {
+		billingRequest.Platform = "openai"
+	}
+	tianyueResult := request.Kind != service.AsyncImageKindUpscale && (info.ChannelType == constant.ChannelTypeTabTab || info.ChannelType == constant.ChannelTypeNewAPI && info.ChannelSetting.TianyueMediaCompatibility)
+	template := upstreamAsyncImageTemplateContext(info, task.UpstreamTaskId)
+	preferUpstream := info.ChannelOtherSettings.PreferUpstreamAsyncResult
+	if preferUpstream && (task.UpstreamTaskId != "" || task.UpstreamSucceededAt > 0) {
+		reason := "Upstream result does not provide eligible media links"
+		if !service.AsyncImageCanBillWithoutOutputSize(billingRequest, info.TieredBillingSnapshot) {
+			reason = "This image operation or its pricing requires local output validation"
+		} else {
+			urls := completion.URLs
+			if completion.Profile == nil {
+				urls, _ = imageOutputReferences(completion.Body, request.Platform, dto.MaxImageN)
+			}
+			if len(urls) > 0 && len(urls) <= request.Count && len(urls) <= dto.MaxImageN {
+				upstreamURLs, err = resolveAsyncImageResultURLs(ctx, urls, completion.Profile, info, template, tianyueResult)
+				if err != nil {
+					reason = err.Error()
+				}
+			}
+		}
+		if len(upstreamURLs) == 0 {
+			if err := model.RecordAsyncImageResultDeliveryFallback(ctx, task, reason); err != nil {
+				return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 606, InternalCode: "result_record_failed", Message: "Image delivery decision could not be recorded"}
+			}
+		}
+		err = nil
+	}
+	if len(upstreamURLs) > 0 {
+		if completion.Profile != nil {
+			c.Set(contextKeyUpstreamAsyncImageProfile, completion.Profile)
+		}
+		if err := model.RecordAsyncImageUpstreamResult(ctx, task, upstreamURLs); err != nil {
+			return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 606, InternalCode: "result_record_failed", Message: "Upstream image result could not be recorded"}
+		}
+		images = make([]service.ImageBytes, len(upstreamURLs))
+		c.Set("async_image_result_source", "upstream")
+	} else if completion.Profile != nil && completion.Profile.ID == constant.HuahuoImagePluginKey && info.ChannelType == constant.ChannelTypeTaskPlugin && info.ChannelSetting.TaskPluginKey == constant.HuahuoImagePluginKey {
 		if len(completion.URLs) != 1 {
 			return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 607, InternalCode: "output_parse_failed", Message: "Huahuo image result is missing"}
 		}
@@ -1131,16 +1172,11 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 			}
 		}
 		download := service.DownloadUpstreamAsyncImages
-		if request.Kind != service.AsyncImageKindUpscale && (info.ChannelType == constant.ChannelTypeTabTab || info.ChannelType == constant.ChannelTypeNewAPI && info.ChannelSetting.TianyueMediaCompatibility) {
+		if tianyueResult {
 			download = service.DownloadTianyueImages
 		}
-		images, err = download(ctx, urls, profile, info.ChannelBaseUrl, info.ChannelSetting.Proxy, service.UpstreamAsyncTemplateContext{
-			TaskID:        task.UpstreamTaskId,
-			Model:         info.OriginModelName,
-			UpstreamModel: info.UpstreamModelName,
-			APIKey:        info.ApiKey,
-		}, cfg)
-		if errors.Is(err, service.ErrUpstreamAsyncImageTransport) && len(publicURLs) == len(urls) &&
+		images, err = download(ctx, urls, profile, info.ChannelBaseUrl, info.ChannelSetting.Proxy, template, cfg)
+		if !preferUpstream && errors.Is(err, service.ErrUpstreamAsyncImageTransport) && len(publicURLs) == len(urls) &&
 			(task.StorageRetryCount >= cfg.StorageRetries || task.TransientRetryCount >= cfg.TransientRetries || task.RetryCount >= cfg.TotalRetries) {
 			upstreamURLs = publicURLs
 			// Only quantity and the original request specification are known when
@@ -1166,10 +1202,6 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 		return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 607, Message: "Upstream usage is missing"}
 	}
 	info.BillingRequestInput = &billingexpr.RequestInput{Body: completion.BillingBody, ImageCount: common.GetPointer(len(images)), EvaluationTime: &completion.EvaluatedAt}
-	billingRequest := request
-	if request.MixedRouting != nil {
-		billingRequest.Platform = "openai"
-	}
 	bill, err := service.FixAsyncImageBill(c, task, info, usage, images, billingRequest, funding)
 	if err != nil {
 		if _, dynamic := c.Get(contextKeyUpstreamAsyncImageProfile); dynamic && usage.TotalTokens == 0 && usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.InputTokens == 0 && usage.OutputTokens == 0 {
@@ -1181,6 +1213,34 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 		return &service.AsyncImageOutput{UpstreamURLs: upstreamURLs}, bill, nil
 	}
 	return &service.AsyncImageOutput{Images: images}, bill, nil
+}
+
+func resolveAsyncImageResultURLs(ctx context.Context, urls []string, downloadProfile *dto.UpstreamAsyncProfile, info *relaycommon.RelayInfo, template service.UpstreamAsyncTemplateContext, tianyue bool) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, service.AsyncResultLinkTimeout)
+	defer cancel()
+	links := make([]string, 0, len(urls))
+	for _, rawURL := range urls {
+		profile := downloadProfile
+		if tianyue {
+			var err error
+			profile, err = service.TianyueImageResultProfile(profile, rawURL, info.ChannelBaseUrl)
+			if err != nil {
+				return nil, errors.New("Upstream image result does not have an eligible link")
+			}
+		}
+		headers, anonymous, err := service.BuildUpstreamAsyncDownloadHeaders(profile, rawURL, info.ChannelBaseUrl, template)
+		if err != nil {
+			return nil, errors.New("Upstream image result download requires an eligible link")
+		}
+		link, err := service.ResolveUpstreamAsyncResultURL(ctx, &relaychannel.TaskContentRequest{
+			URL: rawURL, Method: http.MethodGet, Headers: headers, Credentialless: anonymous,
+		}, info.ChannelBaseUrl, info.ChannelSetting.Proxy, info.ApiKey)
+		if err != nil {
+			return nil, err
+		}
+		links = append(links, link)
+	}
+	return links, nil
 }
 
 func classifyAsyncImageOutputFailure(task model.AsyncImageTask, err error) *service.AsyncImageFailure {
@@ -1283,7 +1343,7 @@ func ExtractSingleImageOutput(ctx context.Context, body []byte, platform string,
 	return images[0], nil
 }
 
-func extractImageOutputs(ctx context.Context, body []byte, platform string, cfg service.ImageRuntimeConfig, maxImages int) ([]service.ImageBytes, error) {
+func imageOutputReferences(body []byte, platform string, maxImages int) ([]string, error) {
 	var references []string
 	openAIResponse := platform == "openai"
 	if !openAIResponse {
@@ -1347,6 +1407,14 @@ func extractImageOutputs(ctx context.Context, body []byte, platform string, cfg 
 	}
 	if len(references) == 0 || len(references) > maxImages {
 		return nil, fmt.Errorf("upstream must return between 1 and %d complete images", maxImages)
+	}
+	return references, nil
+}
+
+func extractImageOutputs(ctx context.Context, body []byte, platform string, cfg service.ImageRuntimeConfig, maxImages int) ([]service.ImageBytes, error) {
+	references, err := imageOutputReferences(body, platform, maxImages)
+	if err != nil {
+		return nil, err
 	}
 	images := make([]service.ImageBytes, 0, len(references))
 	for _, reference := range references {

@@ -181,6 +181,7 @@ export type ImageTask = {
   provider?: string
   stage?: string
   storage_status?: string
+  result_delivery_fallback?: string
   result_expired?: boolean
   id: string
   task_id: string
@@ -328,6 +329,7 @@ export type ImageReliabilityReport = {
 export type ImageResult = {
   id: number
   image_index: number
+  key?: string
   width: number
   height: number
   content_type: string

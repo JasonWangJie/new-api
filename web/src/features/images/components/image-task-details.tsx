@@ -1164,6 +1164,19 @@ export function ImageTaskDetails(props: {
               </span>
             }
           >
+            {props.admin && data.result_delivery_fallback && (
+              <p className='text-muted-foreground mb-3 text-sm'>
+                {t(data.result_delivery_fallback)}
+              </p>
+            )}
+            {!resultExpired &&
+              results.some((result) => result.source === 'upstream') && (
+                <p className='text-muted-foreground mb-3 text-sm'>
+                  {t(
+                    'Upstream links can expire. Save the files you need while they are available.'
+                  )}
+                </p>
+              )}
             {resultExpired && (
               <p className='text-muted-foreground text-sm'>
                 {t('File expired')}

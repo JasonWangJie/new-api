@@ -22,9 +22,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -40,12 +42,16 @@ import (
 )
 
 func TestAsyncImageCompletionRecovery(t *testing.T) {
-	for _, crash := range []bool{false, true} {
-		name := "billing_query_failure"
-		if crash {
-			name = "worker_crash_after_receipt"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		crash  bool
+		direct bool
+	}{
+		{name: "billing_query_failure"},
+		{name: "worker_crash_after_receipt", crash: true},
+		{name: "sync_url_worker_crash_after_receipt", crash: true, direct: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			previousDB, previousLogs, previousRedis := model.DB, model.LOG_DB, common.RDB
 			previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 			previousEnabled, previousMemory, previousConsume, previousExport := common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled, common.DataExportEnabled
@@ -110,7 +116,12 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			require.NoError(t, model.DB.Create(&token).Error)
 			var bitmap bytes.Buffer
 			require.NoError(t, png.Encode(&bitmap, image.NewRGBA(image.Rect(0, 0, 2, 3))))
-			response, err := common.Marshal(dto.ImageResponse{Data: []dto.ImageData{{B64Json: base64.StdEncoding.EncodeToString(bitmap.Bytes())}}})
+			result := dto.ImageData{B64Json: base64.StdEncoding.EncodeToString(bitmap.Bytes())}
+			const signedURL = "https://8.8.4.4:1/result.png?signature=one%2Btwo"
+			if tc.direct {
+				result = dto.ImageData{Url: signedURL}
+			}
+			response, err := common.Marshal(dto.ImageResponse{Data: []dto.ImageData{result}})
 			require.NoError(t, err)
 			var submissions atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +131,7 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			}))
 			t.Cleanup(upstream.Close)
 			channel := model.Channel{Type: constant.ChannelTypeOpenAI, Key: "completion-upstream-key", BaseURL: &upstream.URL, Status: common.ChannelStatusEnabled, Models: "image-completion-model", Group: "default"}
+			channel.SetOtherSettings(dto.ChannelOtherSettings{PreferUpstreamAsyncResult: tc.direct})
 			require.NoError(t, model.DB.Create(&channel).Error)
 			require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: "image-completion-model", ChannelId: channel.Id, Enabled: true}).Error)
 			catalog, err := common.Marshal([]service.ImageModelCapability{{Id: "image-completion-model", MaxOutputImages: 1}})
@@ -140,7 +152,7 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			require.NoError(t, model.DB.Create(&task).Error)
 			service.InitHttpClient()
 			service.ExecuteAsyncImageFunc = relay.ExecuteAsyncImage
-			if crash {
+			if tc.crash {
 				service.ExecuteAsyncImageFunc = func(ctx context.Context, current model.AsyncImageTask, req service.AsyncImageRequest, selected *model.Channel, runtime service.ImageRuntimeConfig, dispatch func() error) (*service.AsyncImageOutput, model.AsyncImageBill, error) {
 					_, _, executeErr := relay.ExecuteAsyncImage(ctx, current, req, selected, runtime, dispatch)
 					require.NoError(t, executeErr)
@@ -162,7 +174,7 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 				t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove("completion_bill_failure")) })
 			}
 			runErr := service.RunAsyncImageTask(t.Context(), task.TaskId)
-			if crash {
+			if tc.crash {
 				require.Error(t, runErr)
 			} else {
 				require.NoError(t, runErr)
@@ -176,7 +188,7 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			require.NoError(t, model.DB.Where("task_id = ?", task.TaskId).Take(&bill).Error)
 			assert.Equal(t, "reserved", bill.Status)
 			assert.Equal(t, frozen.Price.QuotaToPreConsume, bill.ReservedQuota)
-			if crash {
+			if tc.crash {
 				require.NoError(t, model.DB.Model(&task).Updates(map[string]any{"lease_expires_at": now - 1}).Error)
 				require.NoError(t, model.RecoverAsyncImageTasks(t.Context(), 10, cfg.ExecutionTimeout, 0))
 			} else {
@@ -185,6 +197,11 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			// New admissions and live pricing can change after the original output;
 			// recovery remains authorized only to finish that frozen execution.
 			require.NoError(t, model.DB.Model(&channel).Update("status", common.ChannelStatusManuallyDisabled).Error)
+			if tc.direct {
+				channel.SetOtherSettings(dto.ChannelOtherSettings{})
+				require.NoError(t, model.DB.Model(&channel).Update("settings", channel.OtherSettings).Error)
+				assert.Empty(t, fallbackQuery(t, task)["data"])
+			}
 			require.NoError(t, model.DB.Model(&model.ImageGroupPolicy{}).Where(map[string]any{"group": "default"}).Update("async_enabled", false).Error)
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"image-completion-model":9}`))
 			service.ExecuteAsyncImageFunc = relay.ExecuteAsyncImage
@@ -202,8 +219,189 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			var logCount int64
 			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("request_id = ?", "async-image:"+task.TaskId).Count(&logCount).Error)
 			assert.EqualValues(t, 1, logCount)
+			if tc.direct {
+				assert.Empty(t, task.UpstreamTaskId)
+				assert.Equal(t, model.ImageResultSourceUpstream, task.ResultSource)
+				assert.Equal(t, []any{map[string]any{"url": signedURL}}, fallbackQuery(t, task)["data"])
+				for _, row := range []any{&model.AsyncImageResult{}, &model.AsyncImageStagingObject{}, &model.ImageStorageObject{}, &model.ImageUploadIntent{}} {
+					var stored int64
+					require.NoError(t, model.DB.Model(row).Count(&stored).Error)
+					assert.Zero(t, stored)
+				}
+			}
 		})
 	}
+}
+
+func TestSyncImageURLDelivery(t *testing.T) {
+	previousDB, previousLogs := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousRedis, previousMemory, previousBatch, previousLogsEnabled := common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled
+	previousServer, previousQuotaUnit := system_setting.ServerAddress, common.QuotaPerUnit
+	previousPrices, err := common.Marshal(ratio_setting.GetModelPriceCopy())
+	require.NoError(t, err)
+	previousGroupRatios := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogs
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled = previousRedis, previousMemory, previousBatch, previousLogsEnabled
+		system_setting.ServerAddress, common.QuotaPerUnit = previousServer, previousQuotaUnit
+		assert.NoError(t, ratio_setting.UpdateModelPriceByJSONString(string(previousPrices)))
+		assert.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroupRatios))
+	})
+	common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled = false, false, false, true
+	common.QuotaPerUnit = 500000
+	system_setting.ServerAddress = "https://gateway.example"
+	model.DB, model.LOG_DB = imageRouterDatabase(t, "sync-main"), imageRouterDatabase(t, "sync-log")
+	common.SetDatabaseTypes(common.DatabaseType(model.DB.Dialector.Name()), common.DatabaseType(model.LOG_DB.Dialector.Name()))
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.CanvasGrant{}, &model.UserSubscription{}, &model.SubscriptionPlan{}))
+	require.NoError(t, model.MigrateImageModels(model.DB))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"delivery-test-image":0.01}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+	service.InitHttpClient()
+	cfg := service.DefaultImageRuntimeConfig()
+	require.NoError(t, service.SaveImageRuntimeConfig(t.Context(), cfg))
+	_, err = service.SaveImageStorageProfile(t.Context(), model.ImageStorageProfile{Class: "temporary", Backend: "local", Provider: "local", Root: t.TempDir(), Active: true}, nil)
+	require.NoError(t, err)
+	user := model.User{Username: "sync-delivery", Group: "default", Quota: 100000, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "deliverytestkey", Group: "default", RemainQuota: 100000, Status: common.TokenStatusEnabled, ExpiredTime: -1}
+	require.NoError(t, model.DB.Create(&token).Error)
+
+	var bitmap bytes.Buffer
+	require.NoError(t, png.Encode(&bitmap, image.NewRGBA(image.Rect(0, 0, 2, 3))))
+	encoded := base64.StdEncoding.EncodeToString(bitmap.Bytes())
+	const publicURL = "https://8.8.4.4:1/sync.png?sig=keep%2Bme"
+	var body atomic.Value
+	var submits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer sync-vendor-credential", r.Header.Get("Authorization"))
+		assert.Equal(t, http.MethodPost, r.Method)
+		submits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body.Load().([]byte))
+	}))
+	defer upstream.Close()
+	channel := model.Channel{Type: constant.ChannelTypeOpenAI, Models: "delivery-test-image", Group: "default",
+		Status: common.ChannelStatusEnabled, Key: "sync-vendor-credential", BaseURL: &upstream.URL}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Group: "default", Model: channel.Models, Enabled: true}).Error)
+
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	engine.POST("/v1/images/generations", middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
+		controller.Relay(c, types.RelayFormatOpenAIImage)
+	})
+	engine.GET("/v1/media/files/:filename", controller.StoredResultFileContent)
+	for _, tc := range []struct {
+		name, resultURL, format, source string
+		direct                          bool
+	}{
+		{name: "keep public upstream URL", resultURL: publicURL, direct: true, source: "upstream"},
+		{name: "save and return a site URL by default", resultURL: "data:image/png;base64," + encoded, source: "local"},
+		{name: "ineligible URL falls back to site storage", resultURL: "data:image/png;base64," + encoded, direct: true, source: "local"},
+		{name: "inline payload keeps the requested format", format: "b64_json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel.SetOtherSettings(dto.ChannelOtherSettings{PreferUpstreamAsyncResult: tc.direct})
+			require.NoError(t, model.DB.Model(&channel).Update("settings", channel.OtherSettings).Error)
+			output := dto.ImageData{Url: tc.resultURL, RevisedPrompt: "retained"}
+			if tc.format != "" {
+				output.B64Json = encoded
+			}
+			raw, err := common.Marshal(dto.ImageResponse{Data: []dto.ImageData{output}, Created: 42})
+			require.NoError(t, err)
+			body.Store(raw)
+			input, err := common.Marshal(map[string]any{"model": channel.Models, "prompt": "draw", "response_format": tc.format, "n": 1})
+			require.NoError(t, err)
+			before := submits.Load()
+			var objectCount int64
+			require.NoError(t, model.DB.Model(&model.ImageStorageObject{}).Count(&objectCount).Error)
+			req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(input))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token.Key)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			assert.Equal(t, before+1, submits.Load())
+			var response dto.ImageResponse
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			require.Len(t, response.Data, 1)
+			assert.EqualValues(t, 42, response.Created)
+			assert.Equal(t, "retained", response.Data[0].RevisedPrompt)
+			if tc.source == "local" {
+				assert.True(t, strings.HasPrefix(response.Data[0].Url, system_setting.ServerAddress+"/v1/media/files/img_"))
+				path := strings.TrimPrefix(response.Data[0].Url, system_setting.ServerAddress)
+				serve := func() *httptest.ResponseRecorder {
+					file := httptest.NewRecorder()
+					engine.ServeHTTP(file, httptest.NewRequest(http.MethodGet, path, nil))
+					return file
+				}
+				file := serve()
+				assert.Equal(t, http.StatusOK, file.Code)
+				assert.Equal(t, bitmap.Bytes(), file.Body.Bytes())
+				name := strings.TrimPrefix(path, "/v1/media/files/")
+				object, owner, err := service.ReadImageResultFile(t.Context(), name, time.Now().Unix())
+				require.NoError(t, err)
+				assert.Equal(t, user.Id, owner.UserId)
+				assert.Equal(t, token.Id, owner.TokenId)
+				require.NoError(t, model.DB.Model(&object).Update("expires_at", time.Now().Unix()-1).Error)
+				assert.Equal(t, http.StatusNotFound, serve().Code)
+				objectCount++
+			} else {
+				assert.Equal(t, tc.resultURL, response.Data[0].Url)
+				assert.Equal(t, output.B64Json, response.Data[0].B64Json)
+			}
+			var actual int64
+			require.NoError(t, model.DB.Model(&model.ImageStorageObject{}).Count(&actual).Error)
+			assert.Equal(t, objectCount, actual)
+			require.NoError(t, model.DB.Model(&model.AsyncImageTask{}).Count(&actual).Error)
+			assert.Zero(t, actual, "sync delivery must not create an async job")
+		})
+	}
+	var current model.User
+	require.NoError(t, model.DB.Take(&current, user.Id).Error)
+	assert.Equal(t, 80000, current.Quota)
+	assert.Equal(t, 4, current.RequestCount)
+
+	t.Run("failed settlement leaves no downloadable file", func(t *testing.T) {
+		// Request two images and receive one, so settlement attempts a credit
+		// after the upstream response and the on-site download.
+		var reachedUpstream atomic.Bool
+		var blocked atomic.Int32
+		raw, err := common.Marshal(dto.ImageResponse{Data: []dto.ImageData{{Url: "data:image/png;base64," + encoded}}})
+		require.NoError(t, err)
+		body.Store(raw)
+		before := submits.Load()
+		const hookName = "sync_image_test_settlement"
+		db := model.DB
+		require.NoError(t, db.Callback().Update().Before("gorm:update").Register(hookName, func(tx *gorm.DB) {
+			if tx.Statement.Table == "users" && submits.Load() > before && reachedUpstream.CompareAndSwap(false, true) {
+				blocked.Add(1)
+				tx.AddError(errors.New("test settlement unavailable"))
+			}
+		}))
+		t.Cleanup(func() { require.NoError(t, db.Callback().Update().Remove(hookName)) })
+		var publishedBefore int64
+		require.NoError(t, db.Model(&model.ImageStorageObject{}).Where("result_file_id IS NOT NULL").Count(&publishedBefore).Error)
+		input := `{"model":"delivery-test-image","prompt":"draw","n":2}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(input))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token.Key)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), `"code":"image_billing_failed"`)
+		assert.NotContains(t, recorder.Body.String(), "/v1/media/files/")
+		assert.Equal(t, before+1, submits.Load())
+		assert.EqualValues(t, 1, blocked.Load())
+		var unpublished, published int64
+		require.NoError(t, db.Model(&model.ImageStorageObject{}).Where("result_file_id IS NULL").Count(&unpublished).Error)
+		require.NoError(t, db.Model(&model.ImageStorageObject{}).Where("result_file_id IS NOT NULL").Count(&published).Error)
+		assert.EqualValues(t, 1, unpublished)
+		assert.Equal(t, publishedBefore, published)
+	})
 }
 
 func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
@@ -220,6 +418,7 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 		privateURL   bool
 		downloadKey  bool
 		missingUsage bool
+		direct       bool
 	}{
 		{name: "legacy_quantity_after_download_retry", quota: 20000, retry: true},
 		{name: "only_actual_results_are_charged", quota: 20000, requested: 3},
@@ -232,6 +431,10 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 		{name: "required_token_usage_is_missing", expression: `tier("tokens", p * 2 + c * 8)`, missingUsage: true},
 		{name: "private_result_cannot_fallback", privateURL: true},
 		{name: "credentialed_result_cannot_fallback", downloadKey: true},
+		{name: "direct_mode_uses_frozen_channel_without_download", direct: true, quota: 20000},
+		{name: "direct_mode_gates_results_on_settlement", direct: true, logFailure: true, quota: 20000},
+		{name: "direct_mode_rejects_mixed_public_and_private_links", direct: true, privateURL: true},
+		{name: "direct_mode_requires_locally_measured_sizes", direct: true, privateURL: true, expression: `param("actual_width") == 2048 ? tier("large", fixed(0.02)) * image_count : tier("small", fixed(0.01)) * image_count`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			previousDB, previousLogs, previousRedis := model.DB, model.LOG_DB, common.RDB
@@ -326,6 +529,9 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 			token := model.Token{UserId: user.Id, Key: "fallback-test-token", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100000, Group: "default"}
 			require.NoError(t, model.DB.Create(&token).Error)
 			urls := []string{"https://cdn.example.com/result-1.png", "https://cdn.example.com/result-2.png"}
+			if tc.direct {
+				urls = []string{"https://8.8.4.4:1/result-1.png?sig=read%2Bonly", "https://8.8.4.4:1/result-2.png?sig=read%2Bonly"}
+			}
 			if tc.privateURL {
 				urls[0] = "http://127.0.0.1/private.png"
 			}
@@ -354,7 +560,7 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 			}
 			require.NoError(t, asyncConfig.Validate())
 			channel := model.Channel{Key: "upstream-test-key", BaseURL: &upstream.URL, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Models: "image-fallback-model", Group: "default"}
-			channel.SetOtherSettings(dto.ChannelOtherSettings{UpstreamAsync: &asyncConfig})
+			channel.SetOtherSettings(dto.ChannelOtherSettings{UpstreamAsync: &asyncConfig, PreferUpstreamAsyncResult: tc.direct})
 			require.NoError(t, model.DB.Create(&channel).Error)
 			require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: "image-fallback-model", ChannelId: channel.Id, Enabled: true}).Error)
 			catalog, err := common.Marshal([]service.ImageModelCapability{{Id: "image-fallback-model", MaxOutputImages: 3, MaxReferenceImages: 1, Resolutions: []string{"2K"}}})
@@ -382,6 +588,10 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 			task.SelectedChannelCipher, err = service.EncryptImagePayload(channelBytes, "image-channel:"+task.TaskId)
 			require.NoError(t, err)
 			require.NoError(t, model.DB.Create(&task).Error)
+			if tc.direct {
+				channel.SetOtherSettings(dto.ChannelOtherSettings{UpstreamAsync: &asyncConfig})
+				require.NoError(t, model.DB.Model(&channel).Update("settings", channel.OtherSettings).Error)
+			}
 			// An accepted upstream job has crossed the durable reservation barrier.
 			// The shortfall case deliberately underestimates the final bill to
 			// verify that an unaffordable completion cannot release unpaid results.
@@ -438,6 +648,12 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 				require.NoError(t, model.DB.Where("id = ?", user.Id).Take(&user).Error)
 				assert.Equal(t, 100000-frozen.Price.QuotaToPreConsume, user.Quota, "the original hold is retained until the accepted output is reconciled")
 				assert.Zero(t, user.UsedQuota)
+				if tc.direct {
+					admin := fallbackTaskDetail(t, task, true)
+					require.Equal(t, http.StatusOK, admin.Code, admin.Body.String())
+					assert.Contains(t, admin.Body.String(), model.ImageResultDeliveryFallbackEvent)
+					assert.NotContains(t, fallbackTaskDetail(t, task, false).Body.String(), model.ImageResultDeliveryFallbackEvent)
+				}
 				return
 			}
 			if tc.lowBalance || tc.logFailure {
@@ -534,6 +750,14 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 			require.NoError(t, model.DB.Model(&model.ImageOutbox{}).Where("aggregate_id = ? AND kind = ?", task.TaskId, "library_archive").Count(&archives).Error)
 			require.NoError(t, model.DB.Model(&model.AsyncImageEvent{}).Where("task_id = ? AND event_type = ?", task.TaskId, "upstream_result_received").Count(&milestones).Error)
 			assert.Zero(t, localResults, "fallback media must not masquerade as stored objects")
+			if tc.direct {
+				var staged, stored int64
+				require.NoError(t, model.DB.Model(&model.AsyncImageStagingObject{}).Where("task_id = ?", task.TaskId).Count(&staged).Error)
+				require.NoError(t, model.DB.Model(&model.ImageStorageObject{}).Count(&stored).Error)
+				assert.Zero(t, staged)
+				assert.Zero(t, stored)
+				assert.Zero(t, task.StorageRetryCount)
+			}
 			assert.Zero(t, archives, "unvalidated remote media must not be automatically archived")
 			assert.EqualValues(t, 1, milestones)
 			assert.EqualValues(t, 1, polls.Load(), "output and billing recovery use the saved response without requerying or resubmitting")

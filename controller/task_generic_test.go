@@ -26,6 +26,7 @@ import (
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	builtinplugins "github.com/QuantumNous/new-api/plugins"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
+	taskjs "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	relaydto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -1321,6 +1322,177 @@ func TestTaskMediaRequestHeaderPolicy(t *testing.T) {
 		})
 	}
 	assert.ErrorIs(t, applyTaskMediaRequestHeaders(http.Header{}, map[string]string{"X-Test": "bad\r\ninjected"}), errTaskMediaRequestRejected)
+}
+
+func TestAsyncVideoChannelUpstreamDelivery(t *testing.T) {
+	source := `
+export const meta = {
+  apiVersion: 1, key: "delivery-fixture", version: "1.0.0", name: "Delivery fixture",
+  author: {name: "Test"}, models: ["fixture"], fetchMode: "per_task",
+};
+export function buildSubmitRequest() { throw new Error("must not resubmit"); }
+export function parseSubmitResponse() { throw new Error("must not resubmit"); }
+export function buildQueryRequest() { throw new Error("must not repoll completed output"); }
+export function parseTaskResult() { throw new Error("must not repoll completed output"); }
+export function listArtifacts(task) {
+  return task.data.links.map((url, i) => ({key: "video-" + i, type: "video", mimeType: "video/mp4"}));
+}
+export function buildContentRequest(ctx) {
+  return {method: "GET", url: ctx.data.links[Number(ctx.artifactKey.slice(6))], credentialless: true};
+}`
+	plugin, err := pluginruntime.CompilePlugin(source, pluginruntime.Options{Key: "delivery-fixture"})
+	require.NoError(t, err)
+	oldAdaptor, oldPersist := service.GetTaskAdaptorFunc, service.PersistAsyncVideoFunc
+	t.Cleanup(func() { service.GetTaskAdaptorFunc, service.PersistAsyncVideoFunc = oldAdaptor, oldPersist })
+	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
+		if platform == constant.TaskPlatform(plugin.Meta.Key) {
+			return taskjs.New(plugin)
+		}
+		return nil
+	}
+	service.PersistAsyncVideoFunc = func(context.Context, model.AsyncMediaJob, *model.Task) error {
+		t.Error("direct video outputs must not enter the local artifact store")
+		return errors.New("unexpected video download")
+	}
+	for _, sample := range []struct {
+		name     string
+		prefer   bool
+		mixed    bool
+		billFail bool
+	}{
+		{name: "default-spools-output"},
+		{name: "mixed-results-spool-all-files", prefer: true, mixed: true},
+		{name: "direct-multiple-results-after-settlement", prefer: true},
+		{name: "billing-failure-hides-links", prefer: true, billFail: true},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			task := setupGenericTaskTest(t)
+			t.Setenv("ASYNC_IMAGE_ACTIVE_KEY_ID", "video-delivery")
+			t.Setenv("ASYNC_IMAGE_PAYLOAD_KEYS", "video-delivery:"+base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{11}, 32)))
+			cfg := service.DefaultMediaRuntimeConfig()
+			cfg.LocalPath = t.TempDir()
+			require.NoError(t, service.SaveMediaRuntimeConfig(t.Context(), cfg))
+			var channel model.Channel
+			require.NoError(t, model.DB.First(&channel, task.ChannelId).Error)
+			channel.SetOtherSettings(relaydto.ChannelOtherSettings{PreferUpstreamAsyncResult: sample.prefer})
+			encoded, err := common.Marshal(channel)
+			require.NoError(t, err)
+			cipher, err := service.EncryptImagePayload(encoded, "media-channel:"+task.TaskID)
+			require.NoError(t, err)
+			// Editing the currently enabled channel after dispatch does not
+			// change the accepted attempt.
+			channel.SetOtherSettings(relaydto.ChannelOtherSettings{PreferUpstreamAsyncResult: !sample.prefer})
+			require.NoError(t, model.DB.Model(&channel).Update("settings", channel.OtherSettings).Error)
+			const tokenID = 2
+			require.NoError(t, model.DB.Create(&model.Token{Id: tokenID, UserId: task.UserId, Key: "direct-fixture-token", Status: common.TokenStatusEnabled}).Error)
+			now := time.Now().Unix()
+			job := model.AsyncMediaJob{TaskId: task.TaskID, IdentityHash: "video-delivery",
+				UserId: task.UserId, TokenId: tokenID, ChannelId: channel.Id, Provider: plugin.Meta.Key, Status: "submitted", StorageStatus: "pending",
+				BillingStatus: "reserved", ChannelCipher: cipher, LeaseToken: "video-lease", LeaseExpiresAt: now + 120, CreatedAt: now, ExpiresAt: now + 3600}
+			require.NoError(t, model.DB.Create(&job).Error)
+			links := []string{"https://8.8.4.4:1/first.mp4?sig=one%2Btwo", "https://8.8.4.4:1/second.mp4"}
+			if sample.mixed {
+				links[1] = "data:video/mp4;base64,AAAA"
+			}
+			task.Platform, task.Status = constant.TaskPlatform(plugin.Meta.Key), model.TaskStatusSubmitted
+			task.SetData(map[string]any{"links": links})
+			task.PrivateData = model.TaskPrivateData{AsyncMedia: true, UpstreamTaskID: "upstream-fixture", TokenId: tokenID}
+			require.NoError(t, model.DB.Save(task).Error)
+			task.Status = model.TaskStatusSuccess
+			captured, err := service.CaptureAsyncMediaOutput(t.Context(), task)
+			require.NoError(t, err)
+			require.True(t, captured)
+			require.NoError(t, model.DB.First(&job, job.ID).Error)
+			files, err := os.ReadDir(cfg.LocalPath)
+			require.NoError(t, err)
+			if !sample.prefer || sample.mixed {
+				assert.NotEmpty(t, job.OutputObjectKey)
+				assert.NotEmpty(t, files)
+				assert.Empty(t, task.PrivateData.UpstreamVideoArtifacts)
+				if sample.mixed {
+					assert.NotEmpty(t, task.PrivateData.ResultDeliveryFallback)
+				}
+				return
+			}
+			assert.Empty(t, job.OutputObjectKey)
+			assert.Empty(t, files)
+			require.Len(t, task.PrivateData.UpstreamVideoArtifacts, 2)
+			query := func(owner, token int) *httptest.ResponseRecorder {
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Set("id", owner)
+				c.Set("token_id", token)
+				c.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+				c.Request = httptest.NewRequest(http.MethodGet, "/v1/media/tasks_async/"+task.TaskID, nil)
+				QueryAsyncMedia(c)
+				return recorder
+			}
+			assert.NotContains(t, query(task.UserId, tokenID).Body.String(), links[0])
+			if sample.billFail {
+				// An immediate completion can be recorded before its submission
+				// accounting finishes. Its result must stay embargoed on restart.
+				task.PrivateData.DurableBilling = true
+				require.NoError(t, model.DB.Save(task).Error)
+				require.NoError(t, service.ProcessAsyncMediaJob(t.Context(), job, cfg))
+				assert.NotContains(t, query(task.UserId, tokenID).Body.String(), links[0])
+				return
+			}
+			won, _, err := model.SettleTaskBilling(t.Context(), task, model.TaskStatusSubmitted, 0, nil, "")
+			require.NoError(t, err)
+			require.True(t, won)
+			assert.NotContains(t, query(task.UserId, tokenID).Body.String(), links[0])
+			require.NoError(t, service.ProcessAsyncMediaJob(t.Context(), job, cfg))
+			require.NoError(t, model.DB.First(&job, job.ID).Error)
+			assert.Equal(t, "upstream", job.StorageStatus)
+			assert.Equal(t, "settled", job.BillingStatus)
+			assert.Zero(t, job.StorageRetries)
+			var objects int64
+			require.NoError(t, model.DB.Model(&model.MediaArtifactObject{}).Count(&objects).Error)
+			assert.Zero(t, objects)
+			assert.False(t, strings.Contains(query(task.UserId, tokenID+1).Body.String(), links[0]))
+			detail := query(task.UserId, tokenID)
+			require.Equal(t, http.StatusOK, detail.Code, detail.Body.String())
+			assert.Contains(t, detail.Body.String(), links[1])
+			assert.Contains(t, detail.Body.String(), `"result_source":"upstream"`)
+			assert.Contains(t, detail.Body.String(), `"can_resume":false`)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("id", task.UserId)
+			c.Params = gin.Params{{Key: "key", Value: task.TaskID}, {Key: "artifact_key", Value: "video-1"}}
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/tasks/"+task.TaskID+"/artifacts/video-1/content", nil)
+			TaskArtifactContent(c)
+			assert.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
+			assert.Equal(t, links[1], recorder.Header().Get("Location"))
+			videoRecorder := httptest.NewRecorder()
+			videoContext, _ := gin.CreateTestContext(videoRecorder)
+			videoContext.Set("id", task.UserId)
+			videoContext.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+			videoContext.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+task.TaskID+"/content", nil)
+			VideoProxy(videoContext)
+			assert.Equal(t, http.StatusTemporaryRedirect, videoRecorder.Code)
+			assert.Equal(t, links[0], videoRecorder.Header().Get("Location"))
+
+			const subject = "delivery-canvas-subject"
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", task.UserId).Update("canvas_subject", subject).Error)
+			require.NoError(t, model.DB.Create(&model.CanvasGrant{ID: "delivery-grant", TokenID: tokenID, UserID: task.UserId, ClientID: "canvas", Subject: subject, CreatedAt: now, ExpiresAt: now + 3600}).Error)
+			canvasRecorder := httptest.NewRecorder()
+			canvasContext, _ := gin.CreateTestContext(canvasRecorder)
+			canvasContext.Set("id", task.UserId)
+			canvasContext.Set(service.CanvasGrantContextKey, &service.CanvasGrantState{Identity: service.AuthIdentity{UserID: task.UserId}, ClientID: "canvas", Subject: subject})
+			canvasContext.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+			canvasContext.Request = httptest.NewRequest(http.MethodGet, "/v1/media/tasks_async/"+task.TaskID, nil)
+			QueryAsyncMedia(canvasContext)
+			require.Equal(t, http.StatusOK, canvasRecorder.Code, canvasRecorder.Body.String())
+			assert.Contains(t, canvasRecorder.Body.String(), service.CanvasContentPath("media", task.TaskID, "video-1"))
+			assert.NotContains(t, canvasRecorder.Body.String(), links[1])
+
+			require.NoError(t, model.DB.Model(&job).Update("expires_at", now-1).Error)
+			expired := query(task.UserId, tokenID).Body.String()
+			assert.NotContains(t, expired, links[0])
+			assert.Contains(t, expired, `"status":"succeeded"`)
+			assert.Contains(t, expired, `"storage_status":"expired"`)
+		})
+	}
 }
 
 func TestVideoDownloadFallbackOnlyAllowsTransientUpstreamErrors(t *testing.T) {

@@ -184,6 +184,54 @@ func timeInZone(tz string, now time.Time) time.Time {
 	return now.In(loc)
 }
 
+// ImagePricingNeedsOutputSize detects request probes that can read measured
+// dimensions or a resolution derived from those dimensions. Unknown probes
+// require a local artifact so delivery cannot change price selection.
+func ImagePricingNeedsOutputSize(expression string, sizeKnown, resolutionKnown bool) bool {
+	_, body := ParseExprVersion(expression)
+	tree, err := parser.Parse(body)
+	if err != nil {
+		return true
+	}
+	var references, calls int
+	requiresSize := ast.Find(tree.Node, func(node ast.Node) bool {
+		if identifier, ok := node.(*ast.IdentifierNode); ok && identifier.Value == "param" {
+			references++
+		}
+		call, ok := node.(*ast.CallNode)
+		if !ok {
+			return false
+		}
+		callee, ok := call.Callee.(*ast.IdentifierNode)
+		if !ok || callee.Value != "param" {
+			return false
+		}
+		calls++
+		if len(call.Arguments) != 1 {
+			return true
+		}
+		path, ok := call.Arguments[0].(*ast.StringNode)
+		if !ok {
+			return true
+		}
+		key, _, _ := strings.Cut(strings.TrimSpace(path.Value), ".")
+		if strings.ContainsAny(key, "*?#|@[]{}\\!") {
+			return true
+		}
+		switch key {
+		case "actual_width", "actual_height", "output_pixels":
+			return true
+		case "size":
+			return !sizeKnown
+		case "resolution", "billing_resolution", "generationConfig", "extra_body":
+			return !resolutionKnown
+		}
+		return false
+	}) != nil
+	// A reference outside a direct call can invoke the probe through an alias.
+	return requiresSize || references != calls
+}
+
 // FreezeTaskRequestInput resolves every literal request probe before execution,
 // including probes in branches that measured usage may enter only on completion.
 // Dynamic probe names cannot be frozen safely without persisting the whole

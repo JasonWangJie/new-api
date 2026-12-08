@@ -740,6 +740,10 @@ func StoreImageIntent(ctx context.Context, intent model.ImageUploadIntent, image
 }
 
 func ImageResultObjectKey(task model.AsyncImageTask, index int, contentType string) string {
+	return imageResultObjectKey(task.TaskId, task.CreatedAt, index, contentType)
+}
+
+func imageResultObjectKey(requestID string, createdAt int64, index int, contentType string) string {
 	extension := ".png"
 	if contentType == "image/jpeg" {
 		extension = ".jpg"
@@ -750,6 +754,6 @@ func ImageResultObjectKey(task model.AsyncImageTask, index int, contentType stri
 	} else if contentType == "image/svg+xml" {
 		extension = ".svg"
 	}
-	date := time.Unix(task.CreatedAt, 0).UTC()
-	return fmt.Sprintf("results/%s/%s_%s%s", date.Format("2006/01/02"), date.Format("20060102150405"), ImageIdentityHash(task.TaskId, strconv.Itoa(index))[:32], extension)
+	date := time.Unix(createdAt, 0).UTC()
+	return fmt.Sprintf("results/%s/%s_%s%s", date.Format("2006/01/02"), date.Format("20060102150405"), ImageIdentityHash(requestID, strconv.Itoa(index))[:32], extension)
 }

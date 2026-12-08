@@ -297,6 +297,7 @@ export const IMAGE_LABELS: Record<string, string> = {
   storage_expired: 'Expired',
   storage_succeeded: 'Storage confirmed',
   storage_upstream: 'Upstream link',
+  result_delivery_fallback: 'Switched to local result storage',
   billing_reserving: 'Confirming billing',
   billing_reserved: 'Reserved',
   billing_settled: 'Settled',

@@ -5,11 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 )
 
@@ -36,33 +42,55 @@ func CaptureAsyncMediaOutput(ctx context.Context, task *model.Task) (bool, error
 	if job.AttemptGeneration != task.AttemptGeneration {
 		return false, model.ErrImageConflict
 	}
+	if task.PrivateData.UpstreamTaskID != "" && task.Status == model.TaskStatusSuccess {
+		channel, err := decryptAsyncMediaChannel(job)
+		if err == nil && channel.GetOtherSettings().PreferUpstreamAsyncResult {
+			if channel.Id != task.ChannelId || job.ChannelId != task.ChannelId || job.TokenId != task.PrivateData.TokenId {
+				return false, model.ErrImageConflict
+			}
+			artifacts, err := resolveUpstreamVideoArtifacts(ctx, task, channel)
+			if err == nil {
+				task.PrivateData.UpstreamVideoArtifacts = artifacts
+				task.PrivateData.ResultDeliveryFallback = ""
+				return true, nil // Result metadata will be committed with terminal billing.
+			}
+			task.PrivateData.ResultDeliveryFallback = err.Error()
+		}
+	}
+	return true, SpoolAsyncMediaOutput(ctx, job, task)
+}
+
+func SpoolAsyncMediaOutput(ctx context.Context, job model.AsyncMediaJob, task *model.Task) error {
+	if job.AttemptGeneration != task.AttemptGeneration {
+		return model.ErrImageConflict
+	}
 	cfg, err := GetMediaRuntimeConfig(ctx)
 	if err != nil {
-		return true, err
+		return err
 	}
 	data, err := common.Marshal(MediaPollOutput{Data: task.Data, PluginState: task.PrivateData.PluginState, ResultURL: task.PrivateData.ResultURL})
 	if err != nil {
-		return true, err
+		return err
 	}
 	if int64(len(data)) > cfg.MaxFileBytes*4+(1<<20) {
-		return true, errors.New("video result metadata byte limit exceeded")
+		return errors.New("video result metadata byte limit exceeded")
 	}
 	rootPath, err := filepath.Abs(cfg.LocalPath)
 	if err != nil {
-		return true, err
+		return err
 	}
 	if err := os.MkdirAll(rootPath, 0700); err != nil {
-		return true, err
+		return err
 	}
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return true, err
+		return err
 	}
 	defer root.Close()
 	key := "media-output-" + common.GetUUID() + ".json"
 	file, err := root.OpenFile(key+".part", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return true, err
+		return err
 	}
 	defer root.Remove(key + ".part")
 	_, writeErr := file.Write(data)
@@ -71,13 +99,13 @@ func CaptureAsyncMediaOutput(ctx context.Context, task *model.Task) (bool, error
 	}
 	closeErr := file.Close()
 	if writeErr != nil {
-		return true, writeErr
+		return writeErr
 	}
 	if closeErr != nil {
-		return true, closeErr
+		return closeErr
 	}
 	if err := root.Rename(key+".part", key); err != nil {
-		return true, err
+		return err
 	}
 	result := model.DB.WithContext(ctx).Model(&model.AsyncMediaJob{}).
 		Where("id = ? AND attempt_generation = ? AND COALESCE(output_object_key, '') = ?", job.ID, task.AttemptGeneration, job.OutputObjectKey).
@@ -85,9 +113,9 @@ func CaptureAsyncMediaOutput(ctx context.Context, task *model.Task) (bool, error
 	if result.Error != nil || result.RowsAffected != 1 {
 		_ = root.Remove(key)
 		if result.Error != nil {
-			return true, result.Error
+			return result.Error
 		}
-		return true, model.ErrImageConflict
+		return model.ErrImageConflict
 	}
 	if job.OutputObjectKey != "" {
 		oldRoot, err := os.OpenRoot(job.OutputRootPath)
@@ -96,7 +124,65 @@ func CaptureAsyncMediaOutput(ctx context.Context, task *model.Task) (bool, error
 			_ = oldRoot.Close()
 		}
 	}
-	return true, nil
+	return nil
+}
+
+// resolveUpstreamVideoArtifacts uses the same artifact keys and descriptors as
+// local video persistence. Resolve every video before publishing the manifest.
+func resolveUpstreamVideoArtifacts(ctx context.Context, task *model.Task, channel *model.Channel) ([]model.UpstreamVideoArtifact, error) {
+	ctx, cancel := context.WithTimeout(ctx, AsyncResultLinkTimeout)
+	defer cancel()
+	if GetTaskAdaptorFunc == nil {
+		return nil, errors.New("Upstream video artifact provider is unavailable")
+	}
+	adaptor := GetTaskAdaptorFunc(task.Platform)
+	provider, ok := adaptor.(interface {
+		ListArtifactsContext(context.Context, *model.Task) ([]types.TaskArtifact, error)
+		BuildContentRequestContext(context.Context, *model.Task, string, types.TaskArtifactClientRequest) (*types.TaskContentRequest, error)
+	})
+	if !ok {
+		return nil, errors.New("Upstream video artifact provider is unavailable")
+	}
+	key, err := taskPollingCredential(task, channel)
+	if err != nil {
+		return nil, errors.New("Upstream video artifact credential is unavailable")
+	}
+	settings := channel.GetSetting()
+	baseURL := channel.GetBaseURL()
+	if baseURL == "" {
+		baseURL = constant.GetChannelBaseURL(channel.Type)
+	}
+	adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType: channel.Type, ChannelBaseUrl: baseURL, ApiKey: key,
+		ChannelSetting: settings, ChannelOtherSettings: channel.GetOtherSettings(),
+	}})
+	items, err := provider.ListArtifactsContext(ctx, task)
+	if err != nil {
+		return nil, errors.New("Upstream video artifact list could not be read")
+	}
+	var artifacts []model.UpstreamVideoArtifact
+	for _, item := range items {
+		if item.Type != "video" {
+			continue // The managed video store also delivers only video artifacts.
+		}
+		request, err := provider.BuildContentRequestContext(ctx, task, item.Key, types.TaskArtifactClientRequest{Method: http.MethodGet})
+		if err != nil {
+			return nil, errors.New("Upstream video artifact request could not be prepared")
+		}
+		link, err := ResolveUpstreamAsyncResultURL(ctx, request, baseURL, settings.Proxy, key)
+		if err != nil {
+			return nil, err
+		}
+		mediaType, _, err := mime.ParseMediaType(item.MimeType)
+		if err != nil || !strings.HasPrefix(mediaType, "video/") {
+			mediaType = ""
+		}
+		artifacts = append(artifacts, model.UpstreamVideoArtifact{Key: item.Key, URL: link, MimeType: mediaType})
+	}
+	if len(artifacts) == 0 {
+		return nil, errors.New("Upstream video result does not contain a deliverable video")
+	}
+	return artifacts, nil
 }
 
 func RestoreAsyncMediaOutput(ctx context.Context, job model.AsyncMediaJob, task *model.Task) error {
@@ -169,6 +255,10 @@ func FrozenAsyncMediaChannel(ctx context.Context, task *model.Task) (*model.Chan
 	if err != nil {
 		return nil, err
 	}
+	return decryptAsyncMediaChannel(job)
+}
+
+func decryptAsyncMediaChannel(job model.AsyncMediaJob) (*model.Channel, error) {
 	data, err := DecryptImagePayload(job.ChannelCipher, "media-channel:"+job.TaskId)
 	if err != nil {
 		return nil, err

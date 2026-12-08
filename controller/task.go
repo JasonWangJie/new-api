@@ -31,13 +31,6 @@ type taskArtifactResponse struct {
 	Authenticated bool   `json:"authenticated,omitempty"`
 }
 
-func upstreamVideoArtifactURL(task *model.Task, job model.AsyncMediaJob) string {
-	if job.Status != "succeeded" || job.StorageStatus != "upstream" || job.ExpiresAt <= common.GetTimestamp() {
-		return ""
-	}
-	return service.PublicUpstreamAsyncVideoResultURL(task)
-}
-
 var (
 	taskArtifactKeyPattern           = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$`)
 	errTaskArtifactPluginUnavailable = errors.New("task artifact plugin unavailable")
@@ -153,14 +146,17 @@ func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 				}
 				items = append(items, taskArtifactResponse{Key: object.ArtifactKey, Type: "video", MimeType: object.MimeType, ContentURL: link, Authenticated: managed && dashboard})
 			}
-		} else if link := upstreamVideoArtifactURL(task, mediaJob); link != "" {
-			if managed {
-				link = service.CanvasContentPath("media", task.TaskID, "video")
-				if dashboard {
-					link = mediaTaskResultPath(task.TaskID, "video", c.GetInt("role") >= common.RoleAdminUser)
+		} else {
+			for _, artifact := range service.AsyncVideoUpstreamArtifacts(task, mediaJob) {
+				link := artifact.URL
+				if managed {
+					link = service.CanvasContentPath("media", task.TaskID, artifact.Key)
+					if dashboard {
+						link = mediaTaskResultPath(task.TaskID, artifact.Key, c.GetInt("role") >= common.RoleAdminUser)
+					}
 				}
+				items = append(items, taskArtifactResponse{Key: artifact.Key, Type: "video", MimeType: artifact.MimeType, ContentURL: link, Source: "upstream", Authenticated: managed && dashboard})
 			}
-			items = append(items, taskArtifactResponse{Key: "video", Type: "video", MimeType: "video/mp4", ContentURL: link, Source: "upstream", Authenticated: managed && dashboard})
 		}
 		response := gin.H{"task_id": task.TaskID, "artifacts": items}
 		if dashboard {
@@ -413,10 +409,9 @@ func TaskArtifactContent(c *gin.Context) {
 			serveAuthorizedMediaTaskResult(c, mediaJob, artifactKey)
 			return
 		}
-		if artifactKey == "video" {
-			if link := upstreamVideoArtifactURL(task, mediaJob); link != "" {
-				c.Header("Cache-Control", "private, no-store")
-				c.Redirect(http.StatusTemporaryRedirect, link)
+		for _, artifact := range service.AsyncVideoUpstreamArtifacts(task, mediaJob) {
+			if artifact.Key == artifactKey {
+				redirectToVideoArtifact(c, artifact.URL)
 				return
 			}
 		}

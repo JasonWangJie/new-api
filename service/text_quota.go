@@ -392,7 +392,7 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 	return "openai"
 }
 
-func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string) {
+func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string) error {
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	if usage == nil {
@@ -451,21 +451,32 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", logger.LogQuota(common.QuotaFromDecimal(q))))
 	}
 
+	resultSource := ctx.GetString("sync_image_result_source")
+	if resultSource != "" {
+		if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
+			logger.LogError(ctx, "error settling image billing: "+err.Error())
+			return err
+		}
+	}
 	if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, "上游没有返回计费信息，无法扣费（可能是上游超时）")
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	} else {
 		if err := RecordRelayUsage(ctx, relayInfo, summary.Quota); err != nil {
 			logger.LogError(ctx, err.Error())
-			return
+			return err
 		}
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
-		if relayInfo.CanvasSubject != "" {
-			return
+	var settleErr error
+	if resultSource == "" {
+		settleErr = SettleBilling(ctx, relayInfo, summary.Quota)
+		if settleErr != nil {
+			logger.LogError(ctx, "error settling billing: "+settleErr.Error())
+			if relayInfo.CanvasSubject != "" {
+				return settleErr
+			}
 		}
 	}
 
@@ -496,6 +507,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)
+	}
+	if resultSource != "" {
+		other.SetPublic("result_source", resultSource)
+	}
+	if reason := ctx.GetString("sync_image_result_delivery_fallback"); reason != "" {
+		other.SetAdmin("result_delivery_fallback", reason)
 	}
 	if summary.ImageTokens != 0 {
 		other.SetPublic("image", true)
@@ -558,4 +575,5 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	gopool.Go(func() {
 		perfmetrics.RecordRelaySample(relayInfo, true, int64(summary.CompletionTokens))
 	})
+	return settleErr
 }

@@ -254,6 +254,9 @@ function WorkbenchSession({
           return {
             id: String(result.image_index),
             url,
+            direct: result.source === 'upstream' && !result.authenticated,
+            description:
+              result.source === 'upstream' ? t('Upstream link') : undefined,
             blob: result.authenticated
               ? await imageBlob(url, signal, true)
               : undefined,
@@ -969,7 +972,18 @@ function WorkbenchSession({
                 </p>
               )}
               {shownImages.length > 0 ? (
-                <ImageResults images={shownImages} />
+                <>
+                  {task.data?.results.some(
+                    (result) => result.source === 'upstream'
+                  ) && (
+                    <p className='text-muted-foreground text-sm'>
+                      {t(
+                        'Upstream links can expire. Save the files you need while they are available.'
+                      )}
+                    </p>
+                  )}
+                  <ImageResults images={shownImages} />
+                </>
               ) : (
                 <div className='bg-muted/20 flex min-h-80 items-center justify-center rounded-xl border border-dashed [background-image:radial-gradient(var(--border)_1px,transparent_1px)] [background-size:20px_20px] sm:min-h-[420px]'>
                   <EmptyState

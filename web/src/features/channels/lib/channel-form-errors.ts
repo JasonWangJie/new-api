@@ -53,6 +53,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'claude_beta_query',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
+  'prefer_upstream_async_result',
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
   'upstream_model_update_ignored_models',

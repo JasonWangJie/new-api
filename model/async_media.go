@@ -68,6 +68,13 @@ func terminalAsyncMediaRequestCipher(job AsyncMediaJob, now int64, snapshot []As
 	return snapshot[0](job)
 }
 
+// UpstreamVideoArtifact stores the delivery URL without creating a local file.
+type UpstreamVideoArtifact struct {
+	Key      string `json:"key"`
+	URL      string `json:"url"`
+	MimeType string `json:"mime_type,omitempty"`
+}
+
 type MediaArtifactObject struct {
 	ID           int    `json:"-"`
 	ObjectId     string `json:"object_id" gorm:"size:64;uniqueIndex"`

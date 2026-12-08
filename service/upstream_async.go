@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -485,6 +486,26 @@ func PublicUpstreamAsyncVideoResultURL(task *model.Task) string {
 		return ""
 	}
 	return resultURL
+}
+
+func AsyncVideoUpstreamArtifacts(task *model.Task, job model.AsyncMediaJob) []model.UpstreamVideoArtifact {
+	if task == nil || task.Status != model.TaskStatusSuccess || job.Status != "succeeded" ||
+		job.StorageStatus != "upstream" || job.BillingStatus == "failed" || job.ExpiresAt <= time.Now().Unix() {
+		return nil
+	}
+	if len(task.PrivateData.UpstreamVideoArtifacts) != 0 {
+		if task.TaskID != job.TaskId || task.UserId != job.UserId || task.PrivateData.TokenId != job.TokenId ||
+			task.ChannelId != job.ChannelId || task.AttemptGeneration != job.AttemptGeneration ||
+			job.BillingStatus != "settled" && job.BillingStatus != "not_billable" ||
+			task.PrivateData.DurableBilling && !task.PrivateData.SubmitAccountingRecorded {
+			return nil
+		}
+		return task.PrivateData.UpstreamVideoArtifacts
+	}
+	if link := PublicUpstreamAsyncVideoResultURL(task); link != "" {
+		return []model.UpstreamVideoArtifact{{Key: "video", URL: link, MimeType: "video/mp4"}}
+	}
+	return nil
 }
 
 func UpstreamAsyncOperation(action string) string {

@@ -1164,10 +1164,21 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 
 	// OpenAI Video API 格式: 走各 adaptor 的 ConvertToOpenAIVideo
 	if isOpenAIVideoAPI {
-		if _, canvas := c.Get(service.CanvasGrantContextKey); canvas {
+		if _, canvas := c.Get(service.CanvasGrantContextKey); canvas || originTask.PrivateData.HasUpstreamVideoDeliveryDecision() {
 			// Match the host-owned submission receipt. Provider extensions may
 			// contain reusable CDN capabilities that outlive this authorization.
 			video := originTask.ToOpenAIVideo()
+			if originTask.Status == model.TaskStatusSuccess && originTask.PrivateData.HasUpstreamVideoDeliveryDecision() {
+				c.Header("Cache-Control", "no-store")
+				var job model.AsyncMediaJob
+				if err := model.DB.WithContext(c.Request.Context()).Where("task_id = ? AND user_id = ?", originTask.TaskID, originTask.UserId).Take(&job).Error; err != nil {
+					return nil, service.TaskErrorWrapperLocal(errors.New("Media task is unavailable"), "task_unavailable", http.StatusServiceUnavailable)
+				}
+				if job.Status != "succeeded" && job.Status != "expired" {
+					video.Status, video.Progress, video.CompletedAt = kitdto.VideoStatusInProgress, 99, 0
+				}
+				video.ExpiresAt = job.ExpiresAt
+			}
 			if originTask.Status == model.TaskStatusFailure {
 				failureReason := service.VideoTaskFailureReason(service.PublicTaskFailureReason(originTask))
 				if originTask.PrivateData.VideoRouting != nil {
@@ -1216,7 +1227,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // legacyVideoFetchResponse preserves the Gemini/Vertex query envelope using
 // the latest settled snapshot, without creating a second task state machine.
 func legacyVideoFetchResponse(task *model.Task, isOpenAIVideoAPI bool) []byte {
-	if isOpenAIVideoAPI {
+	if isOpenAIVideoAPI || task.PrivateData.HasUpstreamVideoDeliveryDecision() {
 		return nil
 	}
 	channelModel, err := model.GetChannelById(task.ChannelId, true)
@@ -1319,6 +1330,9 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		}
 		item.RequestedResolution = routing.SourceResolution
 		item.ExecutionResolution = routing.ExecutionResolution
+	}
+	if task.PrivateData.HasUpstreamVideoDeliveryDecision() {
+		item.Data, item.ResultURL = nil, ""
 	}
 	return item
 }

@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +17,12 @@ import (
 const storedResultFilePath = "/v1/media/files/"
 
 var storedResultFileIDPattern = regexp.MustCompile(`^(img_|vid_)[0-9a-f]{32}$`)
+
+type ImageResultFileOwner struct {
+	UserId    int
+	TokenId   int
+	ExpiresAt int64
+}
 
 // ImageTasksWithDeletedResults identifies confirmed cleanup without treating a
 // missing manifest, missing object or in-progress deletion as normal expiry.
@@ -127,26 +135,46 @@ func storedResultFileURL(ctx context.Context, objectModel any, objectID string, 
 	return strings.TrimRight(base, "/") + storedResultFilePath + filename, nil
 }
 
-func ReadImageResultFile(ctx context.Context, filename string, now int64) (model.ImageStorageObject, model.AsyncImageTask, error) {
+func ReadImageResultFile(ctx context.Context, filename string, now int64) (model.ImageStorageObject, ImageResultFileOwner, error) {
 	var object model.ImageStorageObject
-	var task model.AsyncImageTask
+	var owner ImageResultFileOwner
 	fileID, ext, ok := strings.Cut(filename, ".")
 	if !ok || !strings.HasPrefix(fileID, "img_") || !storedResultFileIDPattern.MatchString(fileID) {
-		return object, task, gorm.ErrRecordNotFound
+		return object, owner, gorm.ErrRecordNotFound
 	}
 	switch ext {
 	case "png", "jpg", "webp", "gif", "svg":
 	default:
-		return object, task, gorm.ErrRecordNotFound
+		return object, owner, gorm.ErrRecordNotFound
 	}
 	if err := model.DB.WithContext(ctx).Session(&gorm.Session{Logger: gormlogger.Discard}).Where("result_file_id = ?", fileID).Take(&object).Error; err != nil {
-		return object, task, err
+		return object, owner, err
 	}
 	if object.ResultFileId == nil || filename != storedResultFileName(*object.ResultFileId, object.ContentType) {
-		return object, task, gorm.ErrRecordNotFound
+		return object, owner, gorm.ErrRecordNotFound
 	}
 	task, err := imageResultFileTask(ctx, object, now)
-	return object, task, err
+	if err == nil {
+		return object, ImageResultFileOwner{UserId: task.UserId, TokenId: task.TokenId, ExpiresAt: task.ExpiresAt}, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) || object.Status != "active" || object.Class != "temporary" || object.ExpiresAt <= now {
+		return object, owner, err
+	}
+	// Standalone results have upload provenance and no async task. The intent
+	// key binds ownership to the sync request and its exact artifact.
+	var intent model.ImageUploadIntent
+	if err := model.DB.WithContext(ctx).Where("profile_id = ? AND object_key = ? AND class = ? AND status = ?", object.ProfileId, object.ObjectKey, "temporary", "confirmed").Take(&intent).Error; err != nil {
+		return object, owner, err
+	}
+	if !strings.HasPrefix(intent.TaskId, syncImageResultPrefix) || intent.UserId <= 0 || intent.IntentKey != ImageIdentityHash(intent.TaskId, strconv.Itoa(intent.ImageIndex)) {
+		return object, owner, gorm.ErrRecordNotFound
+	}
+	if managed, err := CanvasTaskOwnerManaged(ctx, intent.TokenId, intent.UserId); err != nil {
+		return object, owner, err
+	} else if managed {
+		return object, owner, gorm.ErrRecordNotFound
+	}
+	return object, ImageResultFileOwner{UserId: intent.UserId, TokenId: intent.TokenId, ExpiresAt: object.ExpiresAt}, nil
 }
 
 func imageResultFileTask(ctx context.Context, object model.ImageStorageObject, now int64) (model.AsyncImageTask, error) {

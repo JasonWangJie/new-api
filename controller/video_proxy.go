@@ -103,13 +103,19 @@ func VideoProxy(c *gin.Context) {
 			videoProxyError(c, status, "artifact_not_found", "Video is unavailable")
 			return
 		}
-		if link := upstreamVideoArtifactURL(task, mediaJob); link != "" {
+		if artifacts := service.AsyncVideoUpstreamArtifacts(task, mediaJob); len(artifacts) > 0 {
+			artifact := artifacts[0]
+			for _, item := range artifacts {
+				if item.Key == "video" {
+					artifact = item
+					break
+				}
+			}
 			if managed {
-				serveAuthorizedMediaTaskResult(c, mediaJob, "video")
+				serveAuthorizedMediaTaskResult(c, mediaJob, artifact.Key)
 				return
 			}
-			c.Header("Cache-Control", "private, no-store")
-			c.Redirect(http.StatusTemporaryRedirect, link)
+			redirectToVideoArtifact(c, artifact.URL)
 			return
 		}
 		if mediaJob.StorageStatus != "succeeded" {
@@ -263,6 +269,16 @@ func refreshWolongVideoContent(ctx context.Context, task *model.Task, adaptor re
 }
 
 func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest) error {
+	return proxyTaskMediaContent(c, task, descriptor, false)
+}
+
+func redirectToVideoArtifact(c *gin.Context, link string) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Redirect(http.StatusTemporaryRedirect, link)
+}
+
+func proxyTaskMediaContent(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest, upstreamDelivery bool) error {
 	if descriptor == nil {
 		return &taskMediaProxyError{
 			status: http.StatusInternalServerError, code: "artifact_plugin_error",
@@ -344,50 +360,6 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 
-	channel, err := model.CacheGetChannel(task.ChannelId)
-	if frozen, freezeErr := service.FrozenAsyncMediaChannel(c.Request.Context(), task); freezeErr != nil {
-		return &taskMediaProxyError{status: http.StatusServiceUnavailable, code: "artifact_plugin_unavailable", message: "Artifact channel is unavailable", err: freezeErr}
-	} else if frozen != nil {
-		channel, err = frozen, nil
-	}
-	if err != nil {
-		return &taskMediaProxyError{
-			status: http.StatusServiceUnavailable, code: "artifact_plugin_unavailable",
-			message: "Artifact channel is unavailable", err: err,
-		}
-	}
-	publicHTTPSOnly := task.Platform == "yuxibox" || task.Platform == constant.TaskPlatformHuahuoVideo
-	if publicHTTPSOnly {
-		baseURL, parseErr := url.Parse(channel.GetBaseURL())
-		if parseErr != nil || parsedURL.Scheme != "https" || !sameTaskMediaOrigin(baseURL, parsedURL) {
-			return &taskMediaProxyError{
-				status: http.StatusBadGateway, code: "artifact_request_rejected",
-				message: "Artifact content must use the channel HTTPS origin", err: errTaskMediaRequestRejected,
-			}
-		}
-	}
-	proxy := strings.TrimSpace(channel.GetSetting().Proxy)
-	if err := validateTaskMediaURL(rawURL, proxy); err != nil {
-		return &taskMediaProxyError{
-			status: http.StatusBadGateway, code: "artifact_request_rejected",
-			message: "Artifact request was rejected", err: err,
-		}
-	}
-
-	client := service.GetSSRFProtectedHTTPClient()
-	if proxy != "" {
-		client, err = service.GetHttpClientWithProxy(proxy)
-		if err != nil {
-			return &taskMediaProxyError{
-				status: http.StatusInternalServerError, code: "artifact_internal_error",
-				message: "Failed to create artifact proxy client", err: err,
-			}
-		}
-	}
-	if client == nil {
-		client = http.DefaultClient
-	}
-
 	req, err := http.NewRequestWithContext(c.Request.Context(), method, parsedURL.String(), bytes.NewReader(descriptor.Body))
 	if err != nil {
 		return &taskMediaProxyError{
@@ -406,8 +378,13 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		req.Header.Set(name, value)
 	}
 
-	allowPublicRedirect := (task.PrivateData.UpstreamAsync != nil || publicHTTPSOnly) && !descriptor.Credentialless
-	client = taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless, allowPublicRedirect, publicHTTPSOnly, parsedURL)
+	client, err := taskMediaContentClient(c, task, descriptor, req, clientHeaders, upstreamDelivery)
+	if err != nil {
+		return err
+	}
+	if upstreamDelivery {
+		defer client.CloseIdleConnections()
+	}
 	clientWithoutBodyTimeout := *client
 	clientWithoutBodyTimeout.Timeout = 0
 	resp, err := doTaskMediaRequest(&clientWithoutBodyTimeout, req, taskMediaResponseHeaderTimeout)
@@ -480,6 +457,55 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			message: fmt.Sprintf("Artifact upstream returned status %d", resp.StatusCode), err: transportErr,
 		}
 	}
+}
+
+func taskMediaContentClient(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest, request *http.Request, clientHeaders map[string]string, upstreamDelivery bool) (*http.Client, error) {
+	if upstreamDelivery {
+		if !descriptor.Credentialless || request.URL.Scheme != "https" {
+			return nil, &taskMediaProxyError{status: http.StatusBadGateway, code: "artifact_request_rejected", message: "Invalid upstream delivery link", err: errTaskMediaRequestRejected}
+		}
+		client := service.NewUpstreamVideoContentClient()
+		check := client.CheckRedirect
+		client.CheckRedirect = func(candidate *http.Request, via []*http.Request) error {
+			if isSelfTaskMediaURL(c, candidate.URL) {
+				return errTaskMediaRequestRejected
+			}
+			return check(candidate, via)
+		}
+		return client, nil
+	}
+	channel, err := model.CacheGetChannel(task.ChannelId)
+	if frozen, freezeErr := service.FrozenAsyncMediaChannel(c.Request.Context(), task); freezeErr != nil {
+		err = freezeErr
+	} else if frozen != nil {
+		channel, err = frozen, nil
+	}
+	if err != nil {
+		return nil, &taskMediaProxyError{status: http.StatusServiceUnavailable, code: "artifact_plugin_unavailable", message: "Artifact channel is unavailable", err: err}
+	}
+	publicHTTPSOnly := task.Platform == "yuxibox" || task.Platform == constant.TaskPlatformHuahuoVideo
+	if publicHTTPSOnly {
+		baseURL, parseErr := url.Parse(channel.GetBaseURL())
+		if parseErr != nil || request.URL.Scheme != "https" || !sameTaskMediaOrigin(baseURL, request.URL) {
+			return nil, &taskMediaProxyError{status: http.StatusBadGateway, code: "artifact_request_rejected", message: "Artifact content must use the channel HTTPS origin", err: errTaskMediaRequestRejected}
+		}
+	}
+	proxy := strings.TrimSpace(channel.GetSetting().Proxy)
+	if err := validateTaskMediaURL(request.URL.String(), proxy); err != nil {
+		return nil, &taskMediaProxyError{status: http.StatusBadGateway, code: "artifact_request_rejected", message: "Artifact request was rejected", err: err}
+	}
+	client := service.GetSSRFProtectedHTTPClient()
+	if proxy != "" {
+		client, err = service.GetHttpClientWithProxy(proxy)
+		if err != nil {
+			return nil, &taskMediaProxyError{status: http.StatusInternalServerError, code: "artifact_internal_error", message: "Failed to create artifact proxy client", err: err}
+		}
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	allowPublicRedirect := (task.PrivateData.UpstreamAsync != nil || publicHTTPSOnly) && !descriptor.Credentialless
+	return taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless, allowPublicRedirect, publicHTTPSOnly, request.URL), nil
 }
 
 type taskMediaHTTPResult struct {

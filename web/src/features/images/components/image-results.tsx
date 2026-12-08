@@ -118,6 +118,7 @@ export function ImageResults({
                 alt={image.title || t('Generated image')}
                 className='h-full w-full object-contain'
                 loading='lazy'
+                referrerPolicy='no-referrer'
               />
               <span className='bg-background/90 absolute right-3 bottom-3 rounded-full p-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100'>
                 <Expand className='size-4' aria-hidden='true' />

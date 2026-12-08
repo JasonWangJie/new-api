@@ -195,6 +195,9 @@ func videoJobView(c *gin.Context, job model.AsyncMediaJob, admin, detail bool) (
 	if err == nil {
 		if admin {
 			view["billing_channel_id"] = task.BillingChannelID()
+			if detail && task.PrivateData.ResultDeliveryFallback != "" {
+				view["result_delivery_fallback"] = task.PrivateData.ResultDeliveryFallback
+			}
 			if detail && task.PrivateData.UpstreamTaskID != "" {
 				view["upstream_task_id"] = task.PrivateData.UpstreamTaskID
 			}
@@ -207,7 +210,8 @@ func videoJobView(c *gin.Context, job model.AsyncMediaJob, admin, detail bool) (
 			view["can_terminate"] = admin && (overdue && !job.HasPendingSubmissionReconciliation() || (job.ReferenceRecoveryStage == "unknown" || job.ReferenceRecoveryStage == "manual") && task.AttemptGeneration == job.AttemptGeneration && task.Status == model.TaskStatusUnknown && job.LeaseExpiresAt <= now)
 		}
 		view["can_resume"] = task.Status == model.TaskStatusSuccess && job.ExpiresAt > time.Now().Unix() && job.LeaseExpiresAt <= time.Now().Unix() &&
-			(job.Status == "submitted" && job.StorageStatus == "failed" || job.Status == "succeeded" && job.StorageStatus == "upstream")
+			(job.Status == "submitted" && job.StorageStatus == "failed" ||
+				job.Status == "succeeded" && job.StorageStatus == "upstream" && len(task.PrivateData.UpstreamVideoArtifacts) == 0)
 		view["updated_at"] = task.UpdatedAt
 		if upstreamProgress, ok := service.PublicTaskUpstreamProgress(&task); ok {
 			view["upstream_progress"] = upstreamProgress
@@ -379,18 +383,23 @@ func videoJobView(c *gin.Context, job model.AsyncMediaJob, admin, detail bool) (
 		return view, results, nil
 	}
 	if job.StorageStatus == "upstream" && job.ExpiresAt > time.Now().Unix() {
-		if link := service.PublicUpstreamAsyncVideoResultURL(&task); link != "" {
-			item := gin.H{"id": job.ID, "image_index": 0, "key": "video", "url": link, "view_url": link, "source": "upstream", "content_type": "video/mp4", "width": 0, "height": 0, "byte_size": 0, "checksum": "", "expires_at": job.ExpiresAt}
+		view["storage_providers"] = []string{}
+		for index, artifact := range service.AsyncVideoUpstreamArtifacts(&task, job) {
+			link := artifact.URL
+			item := gin.H{"id": job.ID, "image_index": index, "key": artifact.Key, "url": link, "view_url": link, "source": "upstream", "content_type": artifact.MimeType, "width": 0, "height": 0, "byte_size": 0, "checksum": "", "expires_at": job.ExpiresAt}
 			if managed {
-				link = mediaTaskResultPath(job.TaskId, "video", admin)
+				link = mediaTaskResultPath(job.TaskId, artifact.Key, admin)
 				if canvas {
-					link = service.CanvasContentPath("media", job.TaskId, "video")
+					link = service.CanvasContentPath("media", job.TaskId, artifact.Key)
 				}
 				item["url"], item["view_url"], item["authenticated"] = link, link, true
 			}
 			results = append(results, item)
-			view["result_count"] = 1
 		}
+		if len(results) > 0 {
+			view["result_source"] = "upstream"
+		}
+		view["result_count"] = len(results)
 		return view, results, nil
 	}
 	// A partial manifest remains hidden until every generated video is saved.
@@ -468,17 +477,19 @@ func serveAuthorizedMediaTaskResult(c *gin.Context, job model.AsyncMediaJob, art
 		return
 	}
 	task := &model.Task{TaskID: job.TaskId, UserId: job.UserId}
-	if job.StorageStatus == "upstream" && artifact == "video" {
+	if job.StorageStatus == "upstream" {
 		if err := model.DB.WithContext(c.Request.Context()).Where("task_id = ? AND user_id = ? AND status = ?", job.TaskId, job.UserId, model.TaskStatusSuccess).Take(task).Error; err != nil {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		if link := service.PublicUpstreamAsyncVideoResultURL(task); link != "" {
-			descriptor := &relaychannel.TaskContentRequest{URL: link, Method: c.Request.Method, Credentialless: true}
-			if err := proxyTaskMedia(c, task, descriptor); err != nil && !c.Writer.Written() {
-				writeTaskMediaProxyError(c, err)
+		for _, entry := range service.AsyncVideoUpstreamArtifacts(task, job) {
+			if entry.Key == artifact {
+				descriptor := &relaychannel.TaskContentRequest{URL: entry.URL, Method: c.Request.Method, Credentialless: true}
+				if err := proxyTaskMediaContent(c, task, descriptor, len(task.PrivateData.UpstreamVideoArtifacts) > 0); err != nil && !c.Writer.Written() {
+					writeTaskMediaProxyError(c, err)
+				}
+				return
 			}
-			return
 		}
 	}
 	if job.StorageStatus != "succeeded" {
@@ -930,8 +941,18 @@ func ManageMediaTask(c *gin.Context, admin bool, action string) {
 	updates := map[string]any{}
 	switch action {
 	case "resume":
+		var task model.Task
+		eligibleJob := query.Session(&gorm.Session{}).Select("user_id")
+		if err := model.DB.WithContext(c.Request.Context()).Where("task_id = ? AND user_id IN (?)", c.Param("task_id"), eligibleJob).Take(&task).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			imageManagementError(c, http.StatusServiceUnavailable, errors.New("Media task is unavailable"))
+			return
+		}
+		if len(task.PrivateData.UpstreamVideoArtifacts) > 0 {
+			imageManagementError(c, http.StatusConflict, errors.New("Upstream-delivered video follows the provider link lifetime"))
+			return
+		}
 		query = query.Where("((status = ? AND storage_status = ?) OR (status = ? AND storage_status = ?))", "submitted", "failed", "succeeded", "upstream").
-			Where("EXISTS (SELECT 1 FROM tasks WHERE tasks.task_id = async_media_jobs.task_id AND tasks.user_id = async_media_jobs.user_id AND tasks.status = ?)", model.TaskStatusSuccess)
+			Where("attempt_generation = ? AND EXISTS (SELECT 1 FROM tasks WHERE tasks.task_id = async_media_jobs.task_id AND tasks.user_id = async_media_jobs.user_id AND tasks.status = ?)", task.AttemptGeneration, model.TaskStatusSuccess)
 		updates["status"], updates["storage_status"] = "submitted", "failed"
 		updates["next_attempt_at"], updates["storage_retries"], updates["error_message"] = 0, 0, ""
 	case "terminate":

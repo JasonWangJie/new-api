@@ -124,7 +124,9 @@ type TaskPrivateData struct {
 	UpstreamAsync *dto.UpstreamAsyncProfile `json:"upstream_async,omitempty"`
 	// UpstreamAsyncResponse keeps the latest raw submit or poll snapshot away
 	// from public task JSON. It may contain the provider's private result URL.
-	UpstreamAsyncResponse json.RawMessage `json:"upstream_async_response,omitempty"`
+	UpstreamAsyncResponse  json.RawMessage         `json:"upstream_async_response,omitempty"`
+	UpstreamVideoArtifacts []UpstreamVideoArtifact `json:"upstream_video_artifacts,omitempty"`
+	ResultDeliveryFallback string                  `json:"result_delivery_fallback,omitempty"`
 	// Execution records safe, immutable request provenance. It lives next to
 	// other private task state so public task DTOs cannot expose it by accident.
 	Execution *TaskExecutionSnapshot `json:"execution,omitempty"`
@@ -168,6 +170,10 @@ type TaskPrivateData struct {
 	VideoAttempts          []VideoTaskAttempt       `json:"video_attempts,omitempty"`
 	VideoTerminalConfirmed bool                     `json:"video_terminal_confirmed,omitempty"`
 	VideoReconciliation    *VideoTaskReconciliation `json:"video_reconciliation,omitempty"`
+}
+
+func (p TaskPrivateData) HasUpstreamVideoDeliveryDecision() bool {
+	return len(p.UpstreamVideoArtifacts) > 0 || p.ResultDeliveryFallback != ""
 }
 
 // VideoTaskReconciliation preserves an uncertain upstream operation and its
@@ -286,7 +292,7 @@ func (p *TaskPrivateData) Scan(val any) error {
 
 func (p TaskPrivateData) Value() (driver.Value, error) {
 	if !p.AsyncMedia && p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
-		p.Execution == nil && p.UpstreamAsync == nil && len(p.UpstreamAsyncResponse) == 0 && p.BillingSource == "" && p.SubscriptionId == 0 &&
+		p.Execution == nil && p.UpstreamAsync == nil && len(p.UpstreamAsyncResponse) == 0 && len(p.UpstreamVideoArtifacts) == 0 && p.ResultDeliveryFallback == "" && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil && p.RefundedQuota == nil && p.BillingChannelID == 0 && p.MediaRetryFact == nil && p.MediaRetryFailedAt == 0 && p.MediaRetryState == nil && p.MediaRetryDecision == nil && !p.SubmitAccountingRecorded && !p.DurableBilling && p.SubscriptionPeriodStart == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 && len(p.VideoAttempts) == 0 && !p.VideoTerminalConfirmed && p.VideoReconciliation == nil {
 		return nil, nil

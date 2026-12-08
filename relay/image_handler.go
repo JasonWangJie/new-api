@@ -424,6 +424,14 @@ func ExecuteImageRequest(c *gin.Context, info *relaycommon.RelayInfo, reserve bo
 		return &ImageExecutionResult{Request: request, Usage: usage}, nil
 	}
 
+	var buffered *asyncImageResponseWriter
+	if reserve && !info.IsStream && request.ResponseFormat != "b64_json" && info.CanvasSubject == "" {
+		buffered = &asyncImageResponseWriter{Headers: make(http.Header), Limit: int64(dto.MaxImageN) * circuit.DownloadMaxBytes * 2}
+		responseContext, _ := gin.CreateTestContext(buffered)
+		clientWriter := c.Writer
+		c.Writer = responseContext.Writer
+		defer func() { c.Writer = clientWriter }()
+	}
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
 		// reset status code 重置状态码
@@ -438,7 +446,10 @@ func ExecuteImageRequest(c *gin.Context, info *relaycommon.RelayInfo, reserve bo
 	if reserve {
 		_ = service.RecordImageCircuit(c.Request.Context(), "sync", info.ChannelId, true, circuit)
 	}
-	return &ImageExecutionResult{Request: request, Usage: imageUsage}, nil
+	if buffered != nil && buffered.Err != nil {
+		return nil, types.NewErrorWithStatusCode(buffered.Err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
+	return &ImageExecutionResult{Request: request, Usage: imageUsage, Response: buffered, Runtime: circuit}, nil
 }
 
 // Resolution mappings are routing decisions, so later administrator overrides
@@ -480,8 +491,10 @@ func validateAsyncImageResolutionSubmitModel(c *gin.Context, request *http.Reque
 }
 
 type ImageExecutionResult struct {
-	Request *dto.ImageRequest
-	Usage   *dto.Usage
+	Request  *dto.ImageRequest
+	Usage    *dto.Usage
+	Response *asyncImageResponseWriter
+	Runtime  service.ImageRuntimeConfig
 }
 
 func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
@@ -511,7 +524,39 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError
 	if count > 0 {
 		logContent = append(logContent, fmt.Sprintf("生成数量 %d", count))
 	}
-	service.PostTextConsumeQuota(c, info, result.Usage, logContent)
+	var delivery syncImageDelivery
+	if response := result.Response; response != nil {
+		var deliveryErr error
+		delivery, deliveryErr = prepareSyncImageDelivery(c, info, response.Body.Bytes(), result.Runtime)
+		if deliveryErr != nil {
+			return types.NewErrorWithStatusCode(deliveryErr, "image_result_storage_failed", http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if err := service.PostTextConsumeQuota(c, info, result.Usage, logContent); err != nil && len(delivery.indices) > 0 {
+		return types.NewErrorWithStatusCode(fmt.Errorf("image billing settlement failed"), "image_billing_failed", http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	}
+	if response := result.Response; response != nil && response.Status != 0 {
+		responseBody, err := delivery.response(c, response.Body.Bytes(), result.Runtime)
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, "image_result_storage_failed", http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		for name, values := range response.Headers {
+			c.Writer.Header()[name] = values
+		}
+		if c.GetBool("sync_image_result_rewritten") {
+			c.Writer.Header().Del("ETag")
+			c.Writer.Header().Del("Content-MD5")
+			c.Writer.Header().Del("Digest")
+		}
+		if c.GetString("sync_image_result_source") != "" {
+			c.Header("Cache-Control", "private, no-store")
+		}
+		c.Writer.Header().Set("Content-Length", fmt.Sprint(len(responseBody)))
+		c.Writer.WriteHeader(response.Status)
+		if _, err := c.Writer.Write(responseBody); err != nil {
+			logger.LogWarn(c, "Could not write the synchronous image response")
+		}
+	}
 	return nil
 }
 

@@ -15,7 +15,10 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const upstreamImageResultEvent = "upstream_result_received"
+const (
+	upstreamImageResultEvent         = "upstream_result_received"
+	ImageResultDeliveryFallbackEvent = "result_delivery_fallback"
+)
 
 // EraseExpiredAsyncImageTaskContent preserves accounting and idempotency
 // tombstones while removing expired prompt, payload and reference content.
@@ -207,30 +210,41 @@ func ScheduleAsyncImagePoll(ctx context.Context, task AsyncImageTask, nextAttemp
 // RecordAsyncImageUpstreamResult keeps one result milestone and refreshes its
 // public fallback URLs without adding a timeline row on every poll.
 func RecordAsyncImageUpstreamResult(ctx context.Context, task AsyncImageTask, urls []string) error {
-	if task.UpstreamTaskId == "" || task.LeaseToken == "" {
-		return ErrImageConflict
-	}
 	encoded, err := common.Marshal(urls)
 	if err != nil {
 		return err
+	}
+	return recordAsyncImageUpstreamMilestone(ctx, task, upstreamImageResultEvent, string(encoded))
+}
+
+func RecordAsyncImageResultDeliveryFallback(ctx context.Context, task AsyncImageTask, reason string) error {
+	return recordAsyncImageUpstreamMilestone(ctx, task, ImageResultDeliveryFallbackEvent, reason)
+}
+
+func recordAsyncImageUpstreamMilestone(ctx context.Context, task AsyncImageTask, eventType, message string) error {
+	if task.LeaseToken == "" {
+		return ErrImageConflict
 	}
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current AsyncImageTask
 		if err := lockForUpdate(tx).Where("task_id = ? AND lease_token = ? AND lease_expires_at > ? AND status = ?", task.TaskId, task.LeaseToken, time.Now().Unix(), ImageTaskInvoking).Take(&current).Error; err != nil {
 			return err
 		}
+		if current.UpstreamTaskId == "" && current.UpstreamSucceededAt == 0 {
+			return ErrImageConflict
+		}
 		var event AsyncImageEvent
-		err := lockForUpdate(tx).Where("task_id = ? AND event_type = ?", task.TaskId, upstreamImageResultEvent).Take(&event).Error
+		err := lockForUpdate(tx).Where("task_id = ? AND event_type = ?", task.TaskId, eventType).Take(&event).Error
 		if err == nil {
-			if event.Message == string(encoded) {
+			if event.Message == message {
 				return nil
 			}
-			return tx.Model(&event).Update("message", string(encoded)).Error
+			return tx.Model(&event).Update("message", message).Error
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		return tx.Create(&AsyncImageEvent{TaskId: task.TaskId, EventKey: common.GetUUID(), EventType: upstreamImageResultEvent, Status: ImageTaskUpstreamSucceeded, Message: string(encoded), CreatedAt: time.Now().Unix()}).Error
+		return tx.Create(&AsyncImageEvent{TaskId: task.TaskId, EventKey: common.GetUUID(), EventType: eventType, Status: ImageTaskUpstreamSucceeded, Message: message, CreatedAt: time.Now().Unix()}).Error
 	})
 }
 
