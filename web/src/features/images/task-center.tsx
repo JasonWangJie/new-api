@@ -971,6 +971,31 @@ function TaskCenterSession({
       dot: 'bg-primary',
     },
   ]
+  const unsettledVideoShortcut = (
+    <Button
+      type='button'
+      size='sm'
+      variant={unsettledVideos ? 'secondary' : 'outline'}
+      className='h-auto min-h-9 max-w-full whitespace-normal'
+      aria-pressed={unsettledVideos}
+      onClick={() => {
+        const next = {
+          ...filters,
+          media_type: 'video',
+          billing_status: 'reserved',
+          status: '',
+          request_type: '',
+        }
+        setDraft(next)
+        setFilters(next)
+        setPagination((previous) => ({ ...previous, pageIndex: 0 }))
+        setSelection({})
+        setMobileFiltersOpen(false)
+      }}
+    >
+      {t('Unsettled video charges')}
+    </Button>
+  )
   const batchActions = canManage && (
     <>
       <Button
@@ -1026,6 +1051,7 @@ function TaskCenterSession({
         {t('Media task center')}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
+        {admin && unsettledVideoShortcut}
         <ImageTaskRefreshActions
           floating={
             admin &&
@@ -1092,38 +1118,18 @@ function TaskCenterSession({
               </div>
             ))}
           </dl>
-          <div className='flex shrink-0 flex-wrap items-center gap-2'>
-            <Button
-              type='button'
-              size='sm'
-              variant={unsettledVideos ? 'secondary' : 'outline'}
-              className='h-auto min-h-9 max-w-full whitespace-normal'
-              aria-pressed={unsettledVideos}
-              onClick={() => {
-                const next = {
-                  ...filters,
-                  media_type: 'video',
-                  billing_status: 'reserved',
-                  status: '',
-                  request_type: '',
-                }
-                setDraft(next)
-                setFilters(next)
-                setPagination((previous) => ({ ...previous, pageIndex: 0 }))
-                setSelection({})
-                setMobileFiltersOpen(false)
-              }}
-            >
-              {t('Unsettled video charges')}
-            </Button>
-            {unsettledVideos && (
-              <p className='text-muted-foreground min-w-0 text-xs'>
-                {t(
-                  'Reserved video charges are included in net deductions and excluded from successful task cost. Totals follow the selected date range.'
-                )}
-              </p>
-            )}
-          </div>
+          {(!admin || unsettledVideos) && (
+            <div className='flex shrink-0 flex-wrap items-center gap-2'>
+              {!admin && unsettledVideoShortcut}
+              {unsettledVideos && (
+                <p className='text-muted-foreground min-w-0 text-xs'>
+                  {t(
+                    'Reserved video charges are included in net deductions and excluded from successful task cost. Totals follow the selected date range.'
+                  )}
+                </p>
+              )}
+            </div>
+          )}
           {admin && filters.media_type !== 'video' && (
             <ImageReliabilityPanel
               userId={userId}

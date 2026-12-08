@@ -2518,6 +2518,22 @@ test('billing reconciliation options submit their exact billing status filters',
   }
 })
 
+test.each([{ mobile: false }, { mobile: true }])(
+  'administrator sees the unsettled video shortcut next to and before auto refresh (mobile=$mobile)',
+  async ({ mobile }) => {
+    if (mobile) setMobileViewport()
+    mount(<ImageTaskCenter admin />)
+    await screen.findByRole('button', { name: task.id })
+
+    const shortcut = screen.getByRole('button', {
+      name: 'Unsettled video charges',
+    })
+    const autoRefresh = screen.getByRole('button', { name: 'Auto refresh' })
+
+    expect(shortcut.nextElementSibling).toBe(autoRefresh)
+  }
+)
+
 test('reserved amounts use configured quota units and distinguish zero from unavailable totals', async () => {
   const previousCurrency = useSystemConfigStore.getState().config.currency
   try {

@@ -1,5 +1,9 @@
 # new-api 补充说明与功能索引
 
+## 管理端异步任务中心调整待结算视频预扣入口（2026-12-08，未发布）
+
+管理员在 `/admin/async-image-tasks` 的顶部操作区可找到「待结算视频预扣」，位于「自动刷新」左侧。 [任务中心说明](wiki/03-异步图像系统.md#unsettled-video-charges-20261119) · [12 月台账](wiki/17-2026年12月代码变更台账.md#admin-unsettled-video-shortcut-20261208)
+
 ## 渠道模型实测支持配置了上游异步规则的图片模型（2026-12-07，未发布）
 
 支持 OpenAI 图片协议的渠道可在「模型实测」中按已配置的上游异步规则提交一张图片。网关用受理回执中的任务号轮询，并在成功后加载图片预览。仅开放 2K 等指定档位的模型会在实测中自动选中可用档位。 [渠道模型实测](wiki/08-渠道扩展设置.md#configured-async-image-channel-test-20261207) · [12 月台账](wiki/17-2026年12月代码变更台账.md#configured-async-image-channel-test-20261207)
