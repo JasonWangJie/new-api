@@ -97,9 +97,15 @@ export interface ChannelSettings {
     | 'local'
     | 'passthrough_fallback_local'
   video_reference_transport_mode?: 'passthrough' | 'inline'
-  image_resolution_model_mapping?: Record<
+  image_resolution_model_mapping?: Record<string, Record<string, string>>
+  image_extended_resolutions?: Record<
     string,
-    Partial<Record<'1K' | '2K' | '4K', string>>
+    {
+      text_to_image?: string[]
+      image_to_image?: string[]
+      download_max_bytes?: number
+      download_timeout_seconds?: number
+    }
   >
   video_resolution_model_mapping?: Record<
     string,
@@ -279,6 +285,7 @@ export interface InteractiveChannelTestModel {
   chat_endpoint_types?: string[]
   image_endpoint_types?: string[]
   image_resolutions?: string[]
+  image_edit_resolutions?: string[]
 }
 
 export interface InteractiveChannelTestRequest {

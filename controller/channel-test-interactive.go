@@ -52,16 +52,18 @@ type channelTestInput struct {
 	EndpointType constant.EndpointType `json:"endpoint_type"`
 	Stream       bool                  `json:"stream"`
 
-	requestID       string
-	imageReferences []string
+	requestID         string
+	imageReferences   []string
+	imageResultConfig service.ImageRuntimeConfig
 }
 
 type channelTestModelOptions struct {
-	Model              string                  `json:"model"`
-	DefaultMode        string                  `json:"default_mode"`
-	ChatEndpointTypes  []constant.EndpointType `json:"chat_endpoint_types,omitempty"`
-	ImageEndpointTypes []constant.EndpointType `json:"image_endpoint_types,omitempty"`
-	ImageResolutions   []string                `json:"image_resolutions,omitempty"`
+	Model                string                  `json:"model"`
+	DefaultMode          string                  `json:"default_mode"`
+	ChatEndpointTypes    []constant.EndpointType `json:"chat_endpoint_types,omitempty"`
+	ImageEndpointTypes   []constant.EndpointType `json:"image_endpoint_types,omitempty"`
+	ImageResolutions     []string                `json:"image_resolutions,omitzero"`
+	ImageEditResolutions []string                `json:"image_edit_resolutions,omitzero"`
 }
 
 type channelTestOutput struct {
@@ -90,22 +92,48 @@ func interactiveChannelTestOptions(channel *model.Channel, modelName string) cha
 		return channelTestModelOptions{Model: modelName}
 	}
 	options := interactiveChannelTestOptionsForModel(channel, modelName, mappedModel)
-	rules := channel.GetSetting().ImageResolutionModelMapping[modelName]
-	if len(rules) == 0 {
+	settings := channel.GetSetting()
+	rules := settings.ImageResolutionModelMapping[modelName]
+	profile := settings.ImageExtendedResolutions[mappedModel]
+	if len(rules) == 0 && (len(profile.TextToImage)+len(profile.ImageToImage) == 0 || len(options.ImageEndpointTypes) == 0) {
 		return options
 	}
+	tiers := []string{"1K", "2K", "4K"}
+	if len(rules) == 0 {
+		tiers = append(tiers, profile.TextToImage...)
+		tiers = append(tiers, profile.ImageToImage...)
+	} else {
+		tiers = tiers[:0]
+		for tier := range rules {
+			tiers = append(tiers, tier)
+		}
+	}
+	slices.SortFunc(tiers, func(a, b string) int { return dto.ImageResolutionTierK(a) - dto.ImageResolutionTierK(b) })
+	options.ImageResolutions = []string{}
+	options.ImageEditResolutions = []string{}
 	options.ImageEndpointTypes = nil
-	for _, resolution := range []string{"1K", "2K", "4K"} {
-		if target := rules[resolution]; target != "" {
-			mapped := interactiveChannelTestOptionsForModel(channel, modelName, target)
-			if len(mapped.ImageEndpointTypes) == 0 {
-				continue
-			}
+	for _, resolution := range slices.Compact(tiers) {
+		mapped, available, err := service.ImageChannelForResolution(*channel, modelName, resolution)
+		if err != nil || !available {
+			continue
+		}
+		target, err := service.ResolveImageChannelUpstreamModel(mapped, modelName)
+		if err != nil {
+			continue
+		}
+		mappedOptions := interactiveChannelTestOptionsForModel(&mapped, modelName, target)
+		if len(mappedOptions.ImageEndpointTypes) == 0 {
+			continue
+		}
+		if service.ImageChannelSupportsResolution(mapped, modelName, resolution, "text_to_image") {
 			options.ImageResolutions = append(options.ImageResolutions, resolution)
-			for _, endpoint := range mapped.ImageEndpointTypes {
-				if !slices.Contains(options.ImageEndpointTypes, endpoint) {
-					options.ImageEndpointTypes = append(options.ImageEndpointTypes, endpoint)
-				}
+		}
+		if service.ImageChannelSupportsResolution(mapped, modelName, resolution, "image_to_image") {
+			options.ImageEditResolutions = append(options.ImageEditResolutions, resolution)
+		}
+		for _, endpoint := range mappedOptions.ImageEndpointTypes {
+			if !slices.Contains(options.ImageEndpointTypes, endpoint) {
+				options.ImageEndpointTypes = append(options.ImageEndpointTypes, endpoint)
 			}
 		}
 	}
@@ -267,8 +295,8 @@ func RunInteractiveChannelTest(c *gin.Context) {
 		if input.AspectRatio == "" {
 			input.AspectRatio = "16:9"
 		}
-		if input.Resolution != "" && !slices.Contains([]string{"1K", "2K", "4K"}, input.Resolution) {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Image test resolution must be 1K, 2K or 4K"})
+		if input.Resolution != "" && dto.ImageResolutionTierK(input.Resolution) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid image test resolution"})
 			return
 		}
 		if _, err := service.MapOpenAIImageDimensions("1K", input.AspectRatio); err != nil {
@@ -319,10 +347,14 @@ func RunInteractiveChannelTest(c *gin.Context) {
 	options := interactiveChannelTestOptions(channel, input.Model)
 	timeout := 90 * time.Second
 	if input.Mode == channelTestModeImage {
+		operation, resolutions := "text_to_image", options.ImageResolutions
+		if len(input.ImageURLs) > 0 {
+			operation, resolutions = "image_to_image", options.ImageEditResolutions
+		}
 		if input.Resolution == "" {
 			input.Resolution = "1K"
-			if len(options.ImageResolutions) > 0 {
-				input.Resolution = options.ImageResolutions[0]
+			if len(resolutions) > 0 {
+				input.Resolution = resolutions[0]
 			}
 		}
 		mapped, available, err := service.ImageChannelForResolution(*channel, input.Model, input.Resolution)
@@ -330,7 +362,7 @@ func RunInteractiveChannelTest(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		if !available {
+		if !available || !service.ImageChannelSupportsResolution(mapped, input.Model, input.Resolution, operation) {
 			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "The selected channel model does not support this image resolution"})
 			return
 		}
@@ -342,11 +374,23 @@ func RunInteractiveChannelTest(c *gin.Context) {
 		}
 		options = interactiveChannelTestOptionsForModel(channel, input.Model, mappedModel)
 		timeout = 180 * time.Second
+		if dto.IsExtendedImageResolution(input.Resolution) {
+			cfg, err := service.GetImageRuntimeConfig(c.Request.Context())
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			input.imageResultConfig = cfg.ForImageResult(channel, input.Model, input.Resolution)
+			timeout = time.Duration(max(300, cfg.AttemptTimeout)) * time.Second
+			if configured := channel.GetSetting().ImageAttemptTimeoutSeconds; configured != nil && *configured > 0 {
+				timeout = time.Duration(*configured) * time.Second
+			}
+		}
 		profiles := channel.GetOtherSettings().UpstreamAsync
 		if slices.Contains(options.ImageEndpointTypes, constant.EndpointTypeImageGeneration) &&
 			(profiles.HasMatch(dto.UpstreamAsyncMediaImage, mappedModel, interactiveChannelImageOperation(&input)) ||
 				profiles.HasMatch(dto.UpstreamAsyncMediaImage, mappedModel, dto.UpstreamAsyncOperationGenerate)) {
-			timeout = 360 * time.Second
+			timeout = max(timeout, 360*time.Second)
 		}
 	}
 	if len(input.ImageURLs) > 0 {
@@ -489,7 +533,7 @@ func applyInteractiveChannelImageDimensions(request *dto.ImageRequest, info *rel
 		// Imagen accepts a ratio and the precision tier through its existing
 		// image adaptor's quality mapping.
 		if strings.HasPrefix(strings.ToLower(info.UpstreamModelName), "imagen") {
-			if input.Resolution == "4K" {
+			if input.Resolution != "1K" && input.Resolution != "2K" {
 				return errors.New("Imagen image tests support only 1K or 2K resolution")
 			}
 			request.Size = input.AspectRatio
@@ -729,8 +773,11 @@ func collectInteractiveChannelTestImageSequences(value gjson.Result, sequences *
 	})
 }
 
-func validateInteractiveChannelImageRequest(body []byte, format types.RelayFormat) error {
+func validateInteractiveChannelImageRequest(body []byte, format types.RelayFormat, resolution string) error {
 	if format == types.RelayFormatGemini {
+		if dto.IsExtendedImageResolution(resolution) && gjson.GetBytes(body, "generationConfig.imageConfig.imageSize").String() != resolution {
+			return errors.New("Gemini image test must preserve the requested resolution")
+		}
 		if count := gjson.GetBytes(body, "generationConfig.candidateCount"); count.Exists() && count.Raw != "1" {
 			return errors.New("Gemini image tests require one candidate")
 		}
@@ -785,7 +832,11 @@ func readInteractiveChannelTestOutput(c *gin.Context, body []byte, input *channe
 		if input.EndpointType == constant.EndpointTypeGemini {
 			platform = "gemini"
 		}
-		image, err := relay.ExtractSingleImageOutput(c.Request.Context(), body, platform, service.DefaultImageRuntimeConfig())
+		cfg := input.imageResultConfig
+		if cfg.DownloadMaxBytes == 0 {
+			cfg = service.DefaultImageRuntimeConfig()
+		}
+		image, err := relay.ExtractSingleImageOutput(c.Request.Context(), body, platform, cfg)
 		if err != nil {
 			return nil, err
 		}

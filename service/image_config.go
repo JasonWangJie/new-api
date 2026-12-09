@@ -19,75 +19,101 @@ import (
 )
 
 type ImageRuntimeConfig struct {
-	Revision                    int64  `json:"revision"`
-	AsyncEnabled                bool   `json:"async_enabled"`
-	AutoArchive                 bool   `json:"auto_archive_to_library"`
-	Workers                     int    `json:"worker_concurrency"`
-	WorkerLease                 int    `json:"worker_lease_seconds"`
-	RecoveryInterval            int    `json:"recovery_interval_seconds"`
-	PollInterval                int    `json:"poll_interval_seconds"`
-	ExecutionTimeout            int    `json:"execution_timeout_seconds"`
-	AttemptTimeout              int    `json:"account_attempt_timeout_seconds"`
-	ImageConcurrency            int    `json:"image_concurrency"`
-	StorageRetries              int    `json:"storage_retry_attempts"`
-	BillingRetries              int    `json:"billing_retry_attempts"`
-	RetryBackoff                int    `json:"retry_backoff_seconds"`
-	OpenAIReferenceMode         string `json:"openai_reference_transport_mode"`
-	GeminiReferenceMode         string `json:"gemini_reference_transport_mode"`
-	GeminiAccountSwitches       int    `json:"gemini_async_max_account_switches"`
-	CircuitBreaker              bool   `json:"image_circuit_breaker_enabled"`
-	FailureThreshold            int    `json:"failure_threshold"`
-	Cooldown                    int    `json:"cooldown_seconds"`
-	ReferenceRetries            int    `json:"reference_fetch_max_retries"`
-	ReferenceRetryBase          int    `json:"reference_retry_base_seconds"`
-	ReferenceRetryMax           int    `json:"reference_retry_max_seconds"`
-	TransientRetries            int    `json:"upstream_transient_max_retries"`
-	TransientRetryBase          int    `json:"upstream_transient_retry_base_seconds"`
-	TransientRetryMax           int    `json:"upstream_transient_retry_max_seconds"`
-	TimeoutRetries              int    `json:"upstream_timeout_max_retries"`
-	MixedTimeoutRetryEnabled    bool   `json:"mixed_timeout_retry_enabled"`
-	TimeoutRetryBase            int    `json:"upstream_timeout_retry_base_seconds"`
-	TimeoutRetryMax             int    `json:"upstream_timeout_retry_max_seconds"`
-	CapacityRetries             int    `json:"capacity_max_retries"`
-	CapacityRetryBase           int    `json:"capacity_retry_base_seconds"`
-	CapacityRetryMax            int    `json:"capacity_retry_max_seconds"`
-	TotalRetries                int    `json:"total_max_retries"`
-	RetryJitter                 int    `json:"retry_jitter_percent"`
-	RetryAfterMax               int    `json:"retry_after_max_seconds"`
-	FailedRequestRetentionHours int    `json:"failed_request_retention_hours"`
-	AccountCooldownSeconds      int    `json:"account_cooldown_seconds"`
-	SupplierRetryCapacity       int    `json:"supplier_retry_capacity"`
-	SupplierRetryWindowSeconds  int    `json:"supplier_retry_window_seconds"`
-	DownloadMaxBytes            int64  `json:"download_max_bytes"`
-	DownloadMaxPixels           int64  `json:"download_max_pixels"`
-	MaxReferences               int    `json:"max_reference_images"`
-	DownloadTimeout             int    `json:"download_timeout_seconds"`
-	DownloadRedirects           int    `json:"download_max_redirects"`
-	ReferenceConcurrency        int    `json:"reference_fetch_concurrency"`
-	ReferenceCacheTTL           int    `json:"reference_cache_ttl_seconds"`
-	ReferenceCacheBytes         int64  `json:"reference_cache_max_bytes"`
-	UploadTimeout               int    `json:"upload_timeout_seconds"`
-	StorageUploadConcurrency    int    `json:"storage_upload_concurrency"`
-	UploadsPerMinute            int    `json:"upload_per_minute"`
-	InputBytesPerKey            int64  `json:"max_input_bytes_per_key"`
-	SingleUploadBytes           int64  `json:"max_upload_bytes"`
-	SignedURLExpiry             int    `json:"signed_url_expiry_seconds"`
-	InputRetentionHours         int    `json:"input_retention_hours"`
-	TaskRetentionDays           int    `json:"task_retention_days"`
-	ResultRetentionDays         int    `json:"result_retention_days"`
-	PromptPreview               bool   `json:"prompt_preview_enabled"`
-	PromptPreviewChars          int    `json:"prompt_preview_max_chars"`
-	LibraryRetentionDays        int    `json:"library_retention_days"`
-	LibraryItems                int    `json:"library_max_items_per_user"`
-	LibraryBytes                int64  `json:"library_max_bytes_per_user"`
-	LibraryImageBytes           int64  `json:"library_max_image_bytes"`
-	LibraryImagePixels          int64  `json:"library_max_image_pixels"`
-	ImportsPerMinute            int    `json:"library_import_per_minute"`
-	SubmissionsPerMinute        int    `json:"library_submission_per_minute"`
+	Revision                       int64  `json:"revision"`
+	AsyncEnabled                   bool   `json:"async_enabled"`
+	AutoArchive                    bool   `json:"auto_archive_to_library"`
+	Workers                        int    `json:"worker_concurrency"`
+	WorkerLease                    int    `json:"worker_lease_seconds"`
+	RecoveryInterval               int    `json:"recovery_interval_seconds"`
+	PollInterval                   int    `json:"poll_interval_seconds"`
+	ExecutionTimeout               int    `json:"execution_timeout_seconds"`
+	AttemptTimeout                 int    `json:"account_attempt_timeout_seconds"`
+	ImageConcurrency               int    `json:"image_concurrency"`
+	StorageRetries                 int    `json:"storage_retry_attempts"`
+	BillingRetries                 int    `json:"billing_retry_attempts"`
+	RetryBackoff                   int    `json:"retry_backoff_seconds"`
+	OpenAIReferenceMode            string `json:"openai_reference_transport_mode"`
+	GeminiReferenceMode            string `json:"gemini_reference_transport_mode"`
+	GeminiAccountSwitches          int    `json:"gemini_async_max_account_switches"`
+	CircuitBreaker                 bool   `json:"image_circuit_breaker_enabled"`
+	FailureThreshold               int    `json:"failure_threshold"`
+	Cooldown                       int    `json:"cooldown_seconds"`
+	ReferenceRetries               int    `json:"reference_fetch_max_retries"`
+	ReferenceRetryBase             int    `json:"reference_retry_base_seconds"`
+	ReferenceRetryMax              int    `json:"reference_retry_max_seconds"`
+	TransientRetries               int    `json:"upstream_transient_max_retries"`
+	TransientRetryBase             int    `json:"upstream_transient_retry_base_seconds"`
+	TransientRetryMax              int    `json:"upstream_transient_retry_max_seconds"`
+	TimeoutRetries                 int    `json:"upstream_timeout_max_retries"`
+	MixedTimeoutRetryEnabled       bool   `json:"mixed_timeout_retry_enabled"`
+	TimeoutRetryBase               int    `json:"upstream_timeout_retry_base_seconds"`
+	TimeoutRetryMax                int    `json:"upstream_timeout_retry_max_seconds"`
+	CapacityRetries                int    `json:"capacity_max_retries"`
+	CapacityRetryBase              int    `json:"capacity_retry_base_seconds"`
+	CapacityRetryMax               int    `json:"capacity_retry_max_seconds"`
+	TotalRetries                   int    `json:"total_max_retries"`
+	RetryJitter                    int    `json:"retry_jitter_percent"`
+	RetryAfterMax                  int    `json:"retry_after_max_seconds"`
+	FailedRequestRetentionHours    int    `json:"failed_request_retention_hours"`
+	AccountCooldownSeconds         int    `json:"account_cooldown_seconds"`
+	SupplierRetryCapacity          int    `json:"supplier_retry_capacity"`
+	SupplierRetryWindowSeconds     int    `json:"supplier_retry_window_seconds"`
+	DownloadMaxBytes               int64  `json:"download_max_bytes"`
+	ExtendedResultDownloadMaxBytes int64  `json:"extended_result_download_max_bytes"`
+	DownloadMaxPixels              int64  `json:"download_max_pixels"`
+	MaxReferences                  int    `json:"max_reference_images"`
+	DownloadTimeout                int    `json:"download_timeout_seconds"`
+	DownloadRedirects              int    `json:"download_max_redirects"`
+	ReferenceConcurrency           int    `json:"reference_fetch_concurrency"`
+	ReferenceCacheTTL              int    `json:"reference_cache_ttl_seconds"`
+	ReferenceCacheBytes            int64  `json:"reference_cache_max_bytes"`
+	UploadTimeout                  int    `json:"upload_timeout_seconds"`
+	StorageUploadConcurrency       int    `json:"storage_upload_concurrency"`
+	UploadsPerMinute               int    `json:"upload_per_minute"`
+	InputBytesPerKey               int64  `json:"max_input_bytes_per_key"`
+	SingleUploadBytes              int64  `json:"max_upload_bytes"`
+	SignedURLExpiry                int    `json:"signed_url_expiry_seconds"`
+	InputRetentionHours            int    `json:"input_retention_hours"`
+	TaskRetentionDays              int    `json:"task_retention_days"`
+	ResultRetentionDays            int    `json:"result_retention_days"`
+	PromptPreview                  bool   `json:"prompt_preview_enabled"`
+	PromptPreviewChars             int    `json:"prompt_preview_max_chars"`
+	LibraryRetentionDays           int    `json:"library_retention_days"`
+	LibraryItems                   int    `json:"library_max_items_per_user"`
+	LibraryBytes                   int64  `json:"library_max_bytes_per_user"`
+	LibraryImageBytes              int64  `json:"library_max_image_bytes"`
+	LibraryImagePixels             int64  `json:"library_max_image_pixels"`
+	ImportsPerMinute               int    `json:"library_import_per_minute"`
+	SubmissionsPerMinute           int    `json:"library_submission_per_minute"`
 }
 
 func DefaultImageRuntimeConfig() ImageRuntimeConfig {
-	return ImageRuntimeConfig{StorageUploadConcurrency: 4, TimeoutRetries: 2, TimeoutRetryBase: 5, TimeoutRetryMax: 10, FailedRequestRetentionHours: 24, AccountCooldownSeconds: 60, SupplierRetryCapacity: 10, SupplierRetryWindowSeconds: 60, Workers: 4, WorkerLease: 120, RecoveryInterval: 30, PollInterval: 10, ExecutionTimeout: 1200, AttemptTimeout: 300, ImageConcurrency: 4, StorageRetries: 5, BillingRetries: 10, RetryBackoff: 30, OpenAIReferenceMode: "passthrough_fallback_local", GeminiReferenceMode: "passthrough", GeminiAccountSwitches: 3, FailureThreshold: 5, Cooldown: 300, ReferenceRetries: 2, ReferenceRetryBase: 15, ReferenceRetryMax: 60, TransientRetries: 3, TransientRetryBase: 15, TransientRetryMax: 60, CapacityRetries: 5, CapacityRetryBase: 30, CapacityRetryMax: 300, TotalRetries: 16, RetryJitter: 20, RetryAfterMax: 900, DownloadMaxBytes: 32 << 20, DownloadMaxPixels: 80_000_000, MaxReferences: 14, DownloadTimeout: 30, DownloadRedirects: 3, ReferenceConcurrency: 8, ReferenceCacheTTL: 60, ReferenceCacheBytes: 128 << 20, UploadTimeout: 300, UploadsPerMinute: 20, InputBytesPerKey: 1 << 30, SingleUploadBytes: 32 << 20, SignedURLExpiry: 3600, InputRetentionHours: 24, TaskRetentionDays: 90, ResultRetentionDays: 90, PromptPreview: true, PromptPreviewChars: 160, LibraryRetentionDays: 90, LibraryItems: 1000, LibraryBytes: 5 << 30, LibraryImageBytes: 20 << 20, LibraryImagePixels: 40_000_000, ImportsPerMinute: 20, SubmissionsPerMinute: 10}
+	return ImageRuntimeConfig{ExtendedResultDownloadMaxBytes: dto.MaxExtendedImageResultBytes, StorageUploadConcurrency: 4, TimeoutRetries: 2, TimeoutRetryBase: 5, TimeoutRetryMax: 10, FailedRequestRetentionHours: 24, AccountCooldownSeconds: 60, SupplierRetryCapacity: 10, SupplierRetryWindowSeconds: 60, Workers: 4, WorkerLease: 120, RecoveryInterval: 30, PollInterval: 10, ExecutionTimeout: 1200, AttemptTimeout: 300, ImageConcurrency: 4, StorageRetries: 5, BillingRetries: 10, RetryBackoff: 30, OpenAIReferenceMode: "passthrough_fallback_local", GeminiReferenceMode: "passthrough", GeminiAccountSwitches: 3, FailureThreshold: 5, Cooldown: 300, ReferenceRetries: 2, ReferenceRetryBase: 15, ReferenceRetryMax: 60, TransientRetries: 3, TransientRetryBase: 15, TransientRetryMax: 60, CapacityRetries: 5, CapacityRetryBase: 30, CapacityRetryMax: 300, TotalRetries: 16, RetryJitter: 20, RetryAfterMax: 900, DownloadMaxBytes: 32 << 20, DownloadMaxPixels: 80_000_000, MaxReferences: 14, DownloadTimeout: 30, DownloadRedirects: 3, ReferenceConcurrency: 8, ReferenceCacheTTL: 60, ReferenceCacheBytes: 128 << 20, UploadTimeout: 300, UploadsPerMinute: 20, InputBytesPerKey: 1 << 30, SingleUploadBytes: 32 << 20, SignedURLExpiry: 3600, InputRetentionHours: 24, TaskRetentionDays: 90, ResultRetentionDays: 90, PromptPreview: true, PromptPreviewChars: 160, LibraryRetentionDays: 90, LibraryItems: 1000, LibraryBytes: 5 << 30, LibraryImageBytes: 20 << 20, LibraryImagePixels: 40_000_000, ImportsPerMinute: 20, SubmissionsPerMinute: 10}
+}
+
+// ForImageResult applies additional output capacity without widening input or video limits.
+// A nil channel selects the runtime limit for an already authorized result.
+func (cfg ImageRuntimeConfig) ForImageResult(channel *model.Channel, modelName, resolution string) ImageRuntimeConfig {
+	if !dto.IsExtendedImageResolution(resolution) {
+		return cfg
+	}
+	limit := cfg.ExtendedResultDownloadMaxBytes
+	if limit == 0 {
+		limit = dto.MaxExtendedImageResultBytes
+	}
+	if channel != nil {
+		if upstream, err := ResolveImageChannelUpstreamModel(*channel, modelName); err == nil {
+			profile := channel.GetSetting().ImageExtendedResolutions[upstream]
+			if profile.DownloadMaxBytes > 0 {
+				limit = min(limit, profile.DownloadMaxBytes)
+			}
+			if profile.DownloadTimeoutSeconds > 0 {
+				cfg.DownloadTimeout = profile.DownloadTimeoutSeconds
+			}
+		}
+	}
+	cfg.DownloadMaxBytes = limit
+	return cfg
 }
 
 func GetImageRuntimeConfig(ctx context.Context) (ImageRuntimeConfig, error) {
@@ -141,6 +167,9 @@ func (cfg ImageRuntimeConfig) Validate() error {
 	}
 	if cfg.DownloadMaxBytes <= 0 || cfg.DownloadMaxPixels <= 0 || cfg.LibraryBytes <= 0 || cfg.LibraryImageBytes <= 0 || cfg.LibraryImagePixels <= 0 || cfg.MaxReferences > 128 {
 		return errors.New("invalid image storage limits")
+	}
+	if cfg.ExtendedResultDownloadMaxBytes < 0 || cfg.ExtendedResultDownloadMaxBytes > dto.MaxExtendedImageResultBytes {
+		return errors.New("invalid extended image result download limit")
 	}
 	// Bound administrator values before duration, exponential backoff and
 	// response-size arithmetic; configurations can also arrive from the DB.
@@ -339,7 +368,10 @@ func ResolveAsyncImagePolicy(ctx context.Context, token model.Token, request Asy
 			if !IsUserSelectableGroup(owner.Group, policy.Group) {
 				continue
 			}
-			if !slices.ContainsFunc(catalog, func(capability ImageModelCapability) bool { return capability.MatchesMedia(request.Model, "image") }) {
+			if !slices.ContainsFunc(catalog, func(capability ImageModelCapability) bool {
+				return capability.MatchesMedia(request.Model, "image") &&
+					(!dto.IsExtendedImageResolution(resolution) || slices.Contains(capability.Resolutions, resolution))
+			}) {
 				continue
 			}
 			channels, err := ImageCandidateChannels(ctx, policy, request.Model, resolution)
@@ -351,7 +383,8 @@ func ResolveAsyncImagePolicy(ctx context.Context, token model.Token, request Asy
 					continue
 				}
 				capability := ImageChannelCapability(channel, request.Model)
-				if capability.Provider != provider || !ImageCapabilitySupportsRequest(capability, request) || !ImageUpscaleChannelSupportsInput(channel, request) {
+				if capability.Provider != provider || !ImageCapabilitySupportsRequest(capability, request) || !ImageUpscaleChannelSupportsInput(channel, request) ||
+					!ImageChannelSupportsResolution(channel, request.Model, resolution, request.Kind) {
 					continue
 				}
 				if (capability.Provider == constant.HuahuoImagePluginKey || channel.Type == constant.ChannelTypeNewAPI && channel.GetSetting().TianyueMediaCompatibility) && !MixedImageChannelRequestSupported(channel, request) {

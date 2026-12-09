@@ -377,18 +377,12 @@ func queryAsyncImage(c *gin.Context, upscale bool) {
 				data = append(data, gin.H{"url": service.CanvasContentPath("images", task.TaskId, strconv.Itoa(index))})
 			}
 			response["status"], response["data"] = "succeeded", data
-			if task.ResultSource == model.ImageResultSourceUpstream {
-				response["result_source"] = model.ImageResultSourceUpstream
-				if strings.Contains(c.Request.URL.Path, "/media/") {
-					response["storage_status"] = "upstream"
-				}
-			}
 			c.JSON(http.StatusOK, response)
 			return
 		}
 		if task.ResultSource == model.ImageResultSourceUpstream {
 			urls, err := service.AsyncImageUpstreamResultURLs(ctx, task)
-			if err != nil {
+			if err != nil || len(urls) == 0 {
 				AsyncImagePublicError(c, 503, "storage_unavailable", "Upstream image results are unavailable")
 				return
 			}
@@ -396,10 +390,7 @@ func queryAsyncImage(c *gin.Context, upscale bool) {
 			for i, resultURL := range urls {
 				data[i] = gin.H{"url": resultURL}
 			}
-			response["status"], response["data"], response["result_source"] = "succeeded", data, model.ImageResultSourceUpstream
-			if strings.Contains(c.Request.URL.Path, "/media/") {
-				response["storage_status"] = "upstream"
-			}
+			response["status"], response["data"] = "succeeded", data
 			c.JSON(http.StatusOK, response)
 			return
 		}

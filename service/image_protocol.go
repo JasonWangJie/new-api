@@ -133,7 +133,7 @@ func MapOpenAIImageDimensions(resolution, ratio string) (string, error) {
 	if ratio == "" {
 		ratio = "1:1"
 	}
-	index := slices.Index([]string{"1K", "2K", "4K"}, resolution)
+	tier := dto.ImageResolutionTierK(resolution)
 	if resolution == "AUTO" {
 		if ratio != "auto" && ratio != "自动" {
 			if _, err := MapOpenAIImageDimensions("1K", ratio); err != nil {
@@ -142,11 +142,14 @@ func MapOpenAIImageDimensions(resolution, ratio string) (string, error) {
 		}
 		return "auto", nil
 	}
-	if index < 0 {
+	if tier == 0 {
 		return "", errors.New("unsupported_image_dimensions: invalid resolution")
 	}
 	if ratio == "auto" || ratio == "自动" {
-		return "auto", nil
+		if !dto.IsExtendedImageResolution(resolution) {
+			return "auto", nil
+		}
+		ratio = "1:1"
 	}
 	rows := map[string][3]string{
 		"1:1": {"1024x1024", "2048x2048", "4096x4096"}, "3:2": {"1536x1024", "2048x1152", "4096x2304"}, "16:9": {"1536x1024", "2048x1152", "4096x2304"}, "2:3": {"1024x1536", "1152x2048", "2304x4096"}, "9:16": {"1024x1536", "1152x2048", "2304x4096"}, "5:4": {"1280x1024", "2048x1632", "4096x3272"}, "4:5": {"1024x1280", "1632x2048", "3272x4096"}, "4:3": {"1360x1024", "2048x1536", "4096x3072"}, "3:4": {"1024x1360", "1536x2048", "3072x4096"}, "21:9": {"2384x1024", "2048x880", "4096x1752"}, "9:21": {"1024x2384", "880x2048", "1752x4096"}, "2:1": {"2048x1024", "2048x1024", "4096x2048"}, "1:2": {"1024x2048", "1024x2048", "2048x4096"},
@@ -155,7 +158,16 @@ func MapOpenAIImageDimensions(resolution, ratio string) (string, error) {
 	if !ok {
 		return "", errors.New("unsupported_image_dimensions: invalid aspect_ratio")
 	}
-	return sizes[index], nil
+	switch tier {
+	case 1:
+		return sizes[0], nil
+	case 2:
+		return sizes[1], nil
+	case 4:
+		return sizes[2], nil
+	}
+	width, height, _ := imageDimensions(sizes[2])
+	return fmt.Sprintf("%dx%d", width*tier/4, height*tier/4), nil
 }
 
 func ImageNativeTier(width, height int, platform string) string {
@@ -179,7 +191,7 @@ func AsyncImageRoutingResolution(request AsyncImageRequest) string {
 		return resolution
 	}
 	size := strings.ToUpper(strings.TrimSpace(request.Size))
-	if slices.Contains([]string{"0.5K", "1K", "2K", "4K"}, size) {
+	if size == "0.5K" || dto.ImageResolutionTierK(size) > 0 {
 		return size
 	}
 	if width, height, ok := imageDimensions(request.Size); ok {
@@ -209,7 +221,7 @@ func normalizeAsyncOpenAIDimensions(request *AsyncImageRequest) error {
 	if strings.EqualFold(ratio, "auto") || ratio == "自动" {
 		ratio = "auto"
 	}
-	if resolution != "" && !slices.Contains([]string{"1K", "2K", "4K", "AUTO"}, resolution) {
+	if resolution != "" && resolution != "AUTO" && dto.ImageResolutionTierK(resolution) == 0 {
 		return errors.New("unsupported_image_dimensions: invalid resolution")
 	}
 	if ratio != "" && ratio != "auto" {
@@ -217,9 +229,12 @@ func normalizeAsyncOpenAIDimensions(request *AsyncImageRequest) error {
 			return err
 		}
 	}
-	if slices.Contains([]string{"1K", "2K", "4K"}, strings.ToUpper(size)) {
+	if sizeTier := strings.ToUpper(size); dto.ImageResolutionTierK(sizeTier) > 0 {
+		if resolution != "" && resolution != sizeTier && (dto.IsExtendedImageResolution(resolution) || dto.IsExtendedImageResolution(sizeTier)) {
+			return errors.New("unsupported_image_dimensions: size conflicts with resolution")
+		}
 		if resolution == "" {
-			resolution = strings.ToUpper(size)
+			resolution = sizeTier
 		}
 		size = ""
 	}
@@ -230,11 +245,19 @@ func normalizeAsyncOpenAIDimensions(request *AsyncImageRequest) error {
 		size = ""
 	}
 	if strings.EqualFold(size, "auto") {
-		request.Size, request.Resolution, request.AspectRatio = "auto", "AUTO", ratio
-		return nil
+		if !dto.IsExtendedImageResolution(resolution) {
+			request.Size, request.Resolution, request.AspectRatio = "auto", "AUTO", ratio
+			return nil
+		}
+		size = ""
 	}
 	if width, height, ok := imageDimensions(size); ok {
-		if resolution != "" && resolution != "AUTO" && resolution != ImageNativeTier(width, height, "openai") {
+		nativeTier := ImageNativeTier(width, height, "openai")
+		if dto.IsExtendedImageResolution(resolution) && max(width, height) == dto.ImageResolutionTierK(resolution)*1024 {
+			nativeTier = resolution
+			request.ExplicitTier = true
+		}
+		if resolution != "" && resolution != "AUTO" && resolution != nativeTier {
 			return errors.New("unsupported_image_dimensions: native size conflicts with resolution")
 		}
 		request.Size, request.Resolution, request.AspectRatio = fmt.Sprintf("%dx%d", width, height), resolution, ratio
@@ -266,8 +289,15 @@ func normalizeAsyncGeminiDimensions(request *AsyncImageRequest) error {
 	resolution := strings.ToUpper(strings.TrimSpace(request.Resolution))
 	ratio := strings.TrimSpace(request.AspectRatio)
 	size := strings.TrimSpace(request.Size)
-	if resolution == "" && slices.Contains([]string{"0.5K", "1K", "2K", "4K"}, strings.ToUpper(size)) {
-		resolution = strings.ToUpper(size)
+	sizeTier := strings.ToUpper(size)
+	if sizeTier == "0.5K" || dto.ImageResolutionTierK(sizeTier) > 0 {
+		if resolution == "" {
+			resolution = sizeTier
+		} else if resolution != sizeTier && (dto.IsExtendedImageResolution(resolution) || dto.IsExtendedImageResolution(sizeTier)) {
+			return errors.New("unsupported_image_dimensions: size conflicts with image_size")
+		} else if ratio == "" && !dto.IsExtendedImageResolution(resolution) {
+			return errors.New("unsupported_image_dimensions: invalid aspect_ratio")
+		}
 	} else if ratio == "" && size != "" {
 		if width, height, ok := imageDimensions(size); ok {
 			a, b := width, height
@@ -279,7 +309,7 @@ func normalizeAsyncGeminiDimensions(request *AsyncImageRequest) error {
 			ratio = size
 		}
 	}
-	if resolution != "" && !slices.Contains([]string{"0.5K", "1K", "2K", "4K"}, resolution) {
+	if resolution != "" && resolution != "0.5K" && dto.ImageResolutionTierK(resolution) == 0 {
 		return errors.New("unsupported_image_dimensions: invalid image_size")
 	}
 	if strings.EqualFold(ratio, "auto") || ratio == "自动" {
@@ -760,7 +790,7 @@ func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRunti
 			if err := normalizeAsyncGeminiDimensions(&request); err != nil {
 				return request, err
 			}
-		} else if request.Dialect != "async" || request.Size == "" {
+		} else if request.Dialect != "async" || request.Size == "" || dto.IsExtendedImageResolution(AsyncImageRoutingResolution(request)) {
 			if err := normalizeAsyncOpenAIDimensions(&request); err != nil {
 				return request, err
 			}

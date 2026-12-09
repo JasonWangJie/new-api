@@ -168,6 +168,9 @@ func runInteractiveAsyncImageTest(c *gin.Context, info *relaycommon.RelayInfo, a
 	}
 
 	cfg := service.DefaultImageRuntimeConfig()
+	if input.imageResultConfig.DownloadMaxBytes > 0 {
+		cfg = input.imageResultConfig
+	}
 	ticker := time.NewTicker(time.Duration(cfg.PollInterval) * time.Second)
 	defer ticker.Stop()
 	for waitBeforePolling := false; ; waitBeforePolling = true {

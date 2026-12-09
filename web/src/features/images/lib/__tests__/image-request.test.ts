@@ -49,6 +49,24 @@ const options = {
   background: 'opaque',
 }
 describe('capability-driven image request contracts', () => {
+  it('submits the configured 8K tier on an OpenAI-compatible async provider', () => {
+    const request = buildImageRequest({
+      ...options,
+      model: {
+        ...model,
+        provider: 'newapi',
+        protocol: 'openai_images',
+        capability: { ...model.capability, resolutions: ['1K', '8K'] },
+      },
+      resolution: '8K',
+      ratio: '16:9',
+    })
+    expect(JSON.parse(request.body)).toMatchObject({
+      resolution: '8K',
+      aspect_ratio: '16:9',
+    })
+  })
+
   it('rejects a ratio for an explicitly fixed mixed AUTO capability instead of submitting a rejected upstream specification', () => {
     expect(() =>
       buildImageRequest({

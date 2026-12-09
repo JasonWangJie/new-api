@@ -171,6 +171,38 @@ export function ResolutionModelMapping(props: {
                 />
               ),
             })),
+            ...(!isVideo
+              ? [
+                  {
+                    id: 'additional_resolutions',
+                    header: t('Additional image resolutions'),
+                    className: 'min-w-52',
+                    cell: (_: unknown, index: number) => (
+                      <FormField
+                        control={props.form.control}
+                        name={`image_resolution_model_mapping.${index}.additional_resolutions`}
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                value={field.value ?? ''}
+                                disabled={props.disabled}
+                                placeholder='{"8K":"upstream-model"}'
+                                aria-label={t(
+                                  'Additional resolution mappings row {{row}}',
+                                  { row: index + 1 }
+                                )}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    ),
+                  },
+                ]
+              : []),
             {
               id: 'delete',
               header: t('Actions'),
@@ -208,6 +240,7 @@ export function ResolutionModelMapping(props: {
                   resolution_1080p: '',
                   resolution_2k: '',
                   resolution_4k: '',
+                  additional_resolutions: '',
                 }
               : {
                   model,

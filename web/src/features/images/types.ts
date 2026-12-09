@@ -85,6 +85,8 @@ export type VideoModel = {
   capability: VideoCapability
 }
 export type ImageModel = {
+  image_edit_resolutions?: string[]
+  supports_generation?: boolean
   provider?: string
   media_type?: 'image'
   supports_edit?: boolean

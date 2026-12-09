@@ -430,7 +430,7 @@ func TestImageStorageChannelCompatibility(t *testing.T) {
 		assert.Equal(t, 1, calls)
 	})
 	t.Run("old confirmed intents protect publication handoff", func(t *testing.T) {
-		require.NoError(t, db.AutoMigrate(&model.User{}, &model.ImageStorageObject{}, &model.ImageUploadIntent{}, &model.AsyncImageTask{}, &model.AsyncImageResult{}, &model.ImageLibraryItem{}, &model.ImagePublication{}, &model.ImageInputObject{}, &model.ImageInputAlias{}, &model.ImageInputTaskReference{}))
+		require.NoError(t, db.AutoMigrate(&model.User{}, &model.ImageStorageObject{}, &model.ImageUploadIntent{}, &model.AsyncImageTask{}, &model.AsyncImageResult{}, &model.ImageLibraryItem{}, &model.ImagePublication{}, &model.ImageInputObject{}, &model.ImageInputAlias{}, &model.ImageInputTaskReference{}, &model.MediaReplaySnapshot{}))
 		owner := model.User{Username: "publication-owner", AffCode: "publication-owner"}
 		require.NoError(t, db.Create(&owner).Error)
 		var encoded bytes.Buffer
@@ -2238,7 +2238,7 @@ export function buildContentRequest() { return {}; }
 	for _, body := range []string{
 		`{"group":"default","platform":"openai","media_type":"image","model":"image-alpha","token_id":-1}`,
 		`{"platform":"openai","media_type":"image","model":"image-alpha"}`,
-		`{"group":"default","platform":"openai","media_type":"image","model":"image-alpha","resolution":"8K"}`,
+		`{"group":"default","platform":"openai","media_type":"image","model":"image-alpha","resolution":"33K"}`,
 		`{"group":"default","platform":"openai","media_type":"image","model":"image-alpha","seconds":0}`,
 		`{"group":"default","platform":"openai","media_type":"image","model":"image-alpha","operation":"edit_video"}`,
 	} {

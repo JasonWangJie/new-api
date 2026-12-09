@@ -234,16 +234,12 @@ func CanvasInputContent(c *gin.Context) {
 		c.Status(404)
 		return
 	}
-	serveAuthorizedImageObject(c, object)
-}
-
-func serveAuthorizedImageObject(c *gin.Context, object model.ImageStorageObject) {
-	serveImageObject(c, object, false)
+	serveImageObject(c, object, false, "")
 }
 
 // serveImageObject serves validated content without a storage redirect.
 // Callers must establish ownership or public result eligibility first.
-func serveImageObject(c *gin.Context, object model.ImageStorageObject, streamS3 bool) {
+func serveImageObject(c *gin.Context, object model.ImageStorageObject, streamS3 bool, resolution string) {
 	canvasResponseHeaders(c)
 	imageOutputSecurityHeaders(c, object.ContentType)
 	ctx := c.Request.Context()
@@ -267,6 +263,7 @@ func serveImageObject(c *gin.Context, object model.ImageStorageObject, streamS3 
 		c.Status(503)
 		return
 	}
+	cfg = cfg.ForImageResult(nil, "", resolution)
 	if object.ByteSize > cfg.DownloadMaxBytes {
 		c.Status(413)
 		return
@@ -321,7 +318,7 @@ func serveAuthorizedImageTaskResult(c *gin.Context, task model.AsyncImageTask, i
 		}
 		// Preserve DNS, connected-peer, redirect, byte and pixel restrictions.
 		// Application credentials never enter the output downloader.
-		image, err := service.DownloadImageOutput(ctx, urls[index], cfg)
+		image, err := service.DownloadImageOutput(ctx, urls[index], cfg.ForImageResult(nil, "", task.RequestedResolution))
 		if err != nil {
 			c.Status(503)
 			return
@@ -346,7 +343,7 @@ func serveAuthorizedImageTaskResult(c *gin.Context, task model.AsyncImageTask, i
 		c.Status(404)
 		return
 	}
-	serveAuthorizedImageObject(c, object)
+	serveImageObject(c, object, false, task.RequestedResolution)
 }
 
 func CanvasHistoryContent(c *gin.Context) {

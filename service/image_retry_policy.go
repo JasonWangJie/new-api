@@ -86,7 +86,7 @@ func validateAsyncImageDispatch(ctx context.Context, task model.AsyncImageTask, 
 		return errors.New("selected image channel is no longer available")
 	}
 	channel := channels[index]
-	if !ImageUpscaleChannelSupportsInput(channel, request) {
+	if !ImageUpscaleChannelSupportsInput(channel, request) || !ImageChannelSupportsResolution(channel, request.Model, AsyncImageRoutingResolution(request), request.Kind) {
 		return errors.New("selected image channel no longer supports the original dimensions")
 	}
 	capability, prior := ImageChannelCapability(channel, request.Model), ImageChannelCapability(selected, request.Model)

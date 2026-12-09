@@ -107,7 +107,8 @@ func selectSyncImageChannel(c *gin.Context, modelName string, selected *model.Ch
 				continue
 			}
 		}
-		if pinned && pin.ChannelId != channel.Id || !ImageCapabilitySupportsRequest(ImageChannelCapability(channel, modelName), request) || len(ImageChannelAccounts(channel, ImageAccountRouting{})) == 0 || !SynchronousImageChannelSupported(channel, modelName, path) {
+		if pinned && pin.ChannelId != channel.Id || !ImageCapabilitySupportsRequest(ImageChannelCapability(channel, modelName), request) || len(ImageChannelAccounts(channel, ImageAccountRouting{})) == 0 || !SynchronousImageChannelSupported(channel, modelName, path) ||
+			!ImageChannelSupportsResolution(channel, modelName, resolution, request.Kind) {
 			continue
 		}
 		if allowed, _ := model.ChannelSatisfiesFilters(&channel, modelName, constraints.Filters); allowed {

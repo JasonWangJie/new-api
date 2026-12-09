@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { getGroups as getUserGroups } from '@/features/users/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
+import { isExtendedImageResolution } from '@/lib/image-resolution'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { InferenceStatus } from './lib/inference-status'
@@ -292,6 +293,10 @@ export async function runInteractiveChannelTest(
   request: InteractiveChannelTestRequest,
   signal: AbortSignal
 ) {
+  let timeout = 100_000
+  if (request.mode === 'image') {
+    timeout = isExtendedImageResolution(request.resolution ?? '') ? 0 : 370_000
+  }
   const response = await api.post<{
     success: boolean
     message?: string
@@ -303,7 +308,7 @@ export async function runInteractiveChannelTest(
     request,
     channelActionConfig({
       signal,
-      timeout: request.mode === 'image' ? 370_000 : 100_000,
+      timeout,
     })
   )
   return requireServerSuccess(response.data)

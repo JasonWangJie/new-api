@@ -124,7 +124,8 @@ func TestChannelImageResolutionModelMapping(t *testing.T) {
 		{name: "target whitespace", mapping: `{"image":{"1K":"target "}}`, invalid: true},
 		{name: "control character", mapping: `{"image":{"1K":"target\nname"}}`, invalid: true},
 		{name: "oversized UTF8 name", mapping: `{"image":{"1K":"` + strings.Repeat("图", 86) + `"}}`, invalid: true},
-		{name: "unknown tier", mapping: `{"image":{"8K":"target"}}`, invalid: true},
+		{name: "extended tiers", mapping: `{"image":{"8K":"target","12K":"target-hi"}}`},
+		{name: "unknown tier", mapping: `{"image":{"33K":"target"}}`, invalid: true},
 		{name: "noncanonical tier", mapping: `{"image":{"2k":"target"}}`, invalid: true},
 		{name: "no targets", mapping: `{"image":{}}`, invalid: true},
 		{name: "null targets", mapping: `{"image":null}`, invalid: true},
@@ -144,7 +145,7 @@ func TestChannelImageResolutionModelMapping(t *testing.T) {
 			require.NoError(t, settings.ValidateImageGeneration())
 			encoded, err := kitutil.Marshal(settings)
 			require.NoError(t, err)
-			if tc.name == "multiple models" {
+			if len(settings.ImageResolutionModelMapping) > 0 {
 				assert.JSONEq(t, tc.mapping, gjson.GetBytes(encoded, "image_resolution_model_mapping").Raw)
 			} else {
 				assert.False(t, gjson.GetBytes(encoded, "image_resolution_model_mapping").Exists())

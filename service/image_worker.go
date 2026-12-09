@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/mediaretry"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/go-redis/redis/v8"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -1586,6 +1587,11 @@ func UploadAsyncImageTask(ctx context.Context, task *model.AsyncImageTask, cfg I
 		return model.ErrImageConflict
 	}
 	results := make([]model.AsyncImageResult, len(staging))
+	downloadMaxBytes := cfg.DownloadMaxBytes
+	if dto.IsExtendedImageResolution(task.RequestedResolution) {
+		// The executor already validated staged bytes against its configured limit.
+		downloadMaxBytes = dto.MaxExtendedImageResultBytes
+	}
 	downloadMaxPixels := cfg.DownloadMaxPixels
 	if task.RequestType == AsyncImageKindUpscale {
 		downloadMaxPixels = UpscaleMaxPixels
@@ -1595,7 +1601,7 @@ func UploadAsyncImageTask(ctx context.Context, task *model.AsyncImageTask, cfg I
 		if err := model.DB.WithContext(ctx).Where("id = ? AND task_id = ?", metadata.Id, task.TaskId).Take(&saved).Error; err != nil {
 			return err
 		}
-		image, err := validatedImageOutputs.validateStaged(saved, cfg.DownloadMaxBytes, downloadMaxPixels)
+		image, err := validatedImageOutputs.validateStaged(saved, downloadMaxBytes, downloadMaxPixels)
 		if err != nil {
 			return err
 		}

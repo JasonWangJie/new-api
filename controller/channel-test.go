@@ -518,7 +518,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 				return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed)}
 			}
 		}
-		if err := validateInteractiveChannelImageRequest(jsonData, relayFormat); err != nil {
+		if err := validateInteractiveChannelImageRequest(jsonData, relayFormat, interactive.Resolution); err != nil {
 			return testResult{
 				context: c, localErr: err,
 				newAPIError: types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid),
@@ -573,6 +573,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			responseLimit := int64(channelTestTextResponseLimit)
 			if interactive.Mode == channelTestModeImage {
 				responseLimit = channelTestImageResponseLimit
+				if cfg := interactive.imageResultConfig; cfg.DownloadMaxBytes > 0 {
+					responseLimit = cfg.DownloadMaxBytes*2 + 1<<20
+				}
 			}
 			httpResp.Body = http.MaxBytesReader(nil, httpResp.Body, responseLimit)
 		}

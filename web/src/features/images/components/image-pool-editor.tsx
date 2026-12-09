@@ -31,6 +31,7 @@ import { Field, FieldDescription, FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { handleServerError } from '@/lib/handle-server-error'
+import { isExtendedImageResolution } from '@/lib/image-resolution'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { imageRequest } from '../api'
@@ -80,6 +81,31 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
   const [resolution, setResolution] = useState(
     props.binding?.resolution || '1K'
   )
+  const resolutionOptions = new Set(['1K', '2K', '4K'])
+  for (const policy of props.config?.policies ?? []) {
+    if (policy.group !== group.trim() || policy.platform !== platform) continue
+    try {
+      const catalog: {
+        id: string
+        media_type?: string
+        resolutions?: string[]
+      }[] = JSON.parse(policy.models)
+      for (const entry of catalog) {
+        if (
+          entry.media_type === 'video' ||
+          (mode !== 'resolution' && entry.id !== model)
+        ) {
+          continue
+        }
+        for (const tier of entry.resolutions ?? []) {
+          if (isExtendedImageResolution(tier)) resolutionOptions.add(tier)
+        }
+      }
+    } catch {
+      // Policy validation reports invalid catalogs at their editor.
+    }
+  }
+  resolutionOptions.add(resolution)
   const [channelIds, setChannelIds] = useState<number[]>(
     () => props.binding?.channels.map((row) => row.channel_id) || []
   )
@@ -415,10 +441,12 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
                 disabled={busy || !props.canManage || editing}
                 label={t('Resolution')}
                 value={resolution}
-                options={['1K', '2K', '4K'].map((value) => ({
-                  value,
-                  label: value,
-                }))}
+                options={[...resolutionOptions]
+                  .sort((a, b) => Number.parseInt(a) - Number.parseInt(b))
+                  .map((value) => ({
+                    value,
+                    label: value,
+                  }))}
                 onChange={setResolution}
               />
             )}

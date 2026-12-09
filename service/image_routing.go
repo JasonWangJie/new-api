@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
 	"github.com/go-redis/redis/v8"
@@ -482,7 +483,7 @@ func PreviewMediaRouting(ctx context.Context, input MediaRoutingPreviewRequest) 
 				if input.Platform != "mixed" && !(synchronous && input.Platform == "openai") && capability.Provider != input.Platform || !ImageChannelSupportsPlatform(channel, input.Model, policy.Platform) {
 					candidate.Reasons = append(candidate.Reasons, "platform_mismatch")
 				}
-				if !ImageCapabilitySupportsRequest(capability, imageRequest) {
+				if !ImageCapabilitySupportsRequest(capability, imageRequest) || !ImageChannelSupportsResolution(channel, input.Model, resolution, input.Operation) {
 					candidate.Reasons = append(candidate.Reasons, "operation_not_supported")
 				}
 				if !synchronous && (input.Platform == "mixed" || capability.Provider == constant.HuahuoImagePluginKey) && !MixedImageChannelRequestSupported(channel, imageRequest) {
@@ -740,7 +741,7 @@ func GetMediaPoolSelectionOptions(ctx context.Context, group, platform, mediaTyp
 			imageSupported := ImageChannelSupportsPlatform(*channel, modelName, platform)
 			if (len(policies) == 0 || policies[0].AsyncEnabled) && len(channel.GetSetting().ImageResolutionModelMapping[modelName]) > 0 {
 				imageSupported = false
-				for _, resolution := range []string{"1K", "2K", "4K"} {
+				for resolution := range channel.GetSetting().ImageResolutionModelMapping[modelName] {
 					candidate, available, err := ImageChannelForResolution(*channel, modelName, resolution)
 					if err != nil {
 						return options, err
@@ -1023,7 +1024,7 @@ func imageCandidateChannels(policy model.ImageGroupPolicy, modelName, resolution
 		if !ids[channel.Id] {
 			continue
 		}
-		if policy.AsyncEnabled {
+		if policy.AsyncEnabled || dto.IsExtendedImageResolution(resolution) {
 			var available bool
 			var err error
 			channel, available, err = ImageChannelForResolution(channel, modelName, resolution)
@@ -1055,7 +1056,7 @@ func imageCandidateChannels(policy model.ImageGroupPolicy, modelName, resolution
 func ImageChannelForResolution(channel model.Channel, modelName, resolution string) (model.Channel, bool, error) {
 	rules := channel.GetSetting().ImageResolutionModelMapping[modelName]
 	if len(rules) == 0 {
-		return channel, true, nil
+		return channel, ImageChannelSupportsResolution(channel, modelName, resolution, ""), nil
 	}
 	target := rules[resolution]
 	if target == "" {
@@ -1069,7 +1070,22 @@ func ImageChannelForResolution(channel model.Channel, modelName, resolution stri
 		return channel, false, err
 	}
 	channel.ModelMapping = common.GetPointer(string(encoded))
-	return channel, true, nil
+	return channel, ImageChannelSupportsResolution(channel, modelName, resolution, ""), nil
+}
+
+// ImageChannelSupportsResolution applies the channel's declaration after model mapping.
+// An empty operation is used when a caller inventories both image modes.
+func ImageChannelSupportsResolution(channel model.Channel, modelName, resolution, operation string) bool {
+	if !dto.IsExtendedImageResolution(resolution) {
+		return true
+	}
+	upstream, err := ResolveImageChannelUpstreamModel(channel, modelName)
+	if err != nil {
+		return false
+	}
+	profile := channel.GetSetting().ImageExtendedResolutions[upstream]
+	return (operation == "" || operation == "text_to_image") && slices.Contains(profile.TextToImage, resolution) ||
+		(operation == "" || operation == "image_to_image") && slices.Contains(profile.ImageToImage, resolution)
 }
 
 // ApplyMediaChannelPoolWeight uses the legacy pool priority field as a relative
@@ -1192,7 +1208,7 @@ func eligibleImageChannels(ctx context.Context, policy model.ImageGroupPolicy, r
 		if request.RetestChannelID > 0 && channel.Id != request.RetestChannelID {
 			return true
 		}
-		if !ImageUpscaleChannelSupportsInput(channel, request) {
+		if !ImageUpscaleChannelSupportsInput(channel, request) || !ImageChannelSupportsResolution(channel, request.Model, AsyncImageRoutingResolution(request), request.Kind) {
 			return true
 		}
 		capability := ImageChannelCapability(channel, request.Model)
@@ -1731,6 +1747,9 @@ func ValidateAsyncImageEligibility(ctx context.Context, token model.Token, reque
 	if resolution != "" && resolution != "AUTO" && !slices.Contains(capability.Resolutions, resolution) && !(resolution == "0.5K" && capability.AllowHalfK) {
 		return invalid("unsupported_image_dimensions: resolution is not supported by this model")
 	}
+	if dto.IsExtendedImageResolution(resolution) && request.Count != 1 {
+		return invalid("unsupported_image_dimensions: extended image resolutions require n=1")
+	}
 	if capability.MaxOutputImages > 0 && request.Count > capability.MaxOutputImages {
 		return invalid("requested image count exceeds model limit")
 	}
@@ -1774,7 +1793,7 @@ func ValidateAsyncImageEligibility(ctx context.Context, token model.Token, reque
 		}
 	}
 	channels = slices.DeleteFunc(channels, func(ch model.Channel) bool {
-		if !ImageUpscaleChannelSupportsInput(ch, request) {
+		if !ImageUpscaleChannelSupportsInput(ch, request) || !ImageChannelSupportsResolution(ch, request.Model, resolution, request.Kind) {
 			return true
 		}
 		capability := ImageChannelCapability(ch, request.Model)
@@ -1787,6 +1806,9 @@ func ValidateAsyncImageEligibility(ctx context.Context, token model.Token, reque
 		return !ImageCapabilitySupportsRequest(capability, request)
 	})
 	if len(channels) == 0 {
+		if dto.IsExtendedImageResolution(resolution) {
+			return invalid("unsupported_image_dimensions: no eligible channel supports the requested resolution and image operation")
+		}
 		return policy, model.ImageFundingSelection{}, errors.New("no eligible image channel in the selected pool")
 	}
 	if _, err := GetImageStorage(ctx, "temporary"); err != nil {

@@ -219,15 +219,26 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			var logCount int64
 			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("request_id = ?", "async-image:"+task.TaskId).Count(&logCount).Error)
 			assert.EqualValues(t, 1, logCount)
+			query := fallbackQuery(t, task)
+			assert.Equal(t, "succeeded", query["status"])
+			assert.Equal(t, "succeeded", query["storage_status"])
+			assert.NotContains(t, query, "result_source")
 			if tc.direct {
 				assert.Empty(t, task.UpstreamTaskId)
 				assert.Equal(t, model.ImageResultSourceUpstream, task.ResultSource)
-				assert.Equal(t, []any{map[string]any{"url": signedURL}}, fallbackQuery(t, task)["data"])
+				assert.Equal(t, []any{map[string]any{"url": signedURL}}, query["data"])
 				for _, row := range []any{&model.AsyncImageResult{}, &model.AsyncImageStagingObject{}, &model.ImageStorageObject{}, &model.ImageUploadIntent{}} {
 					var stored int64
 					require.NoError(t, model.DB.Model(row).Count(&stored).Error)
 					assert.Zero(t, stored)
 				}
+			} else {
+				data, ok := query["data"].([]any)
+				require.True(t, ok)
+				require.Len(t, data, 1)
+				result, ok := data[0].(map[string]any)
+				require.True(t, ok)
+				assert.Contains(t, result["url"], "/v1/media/files/")
 			}
 		})
 	}
@@ -704,8 +715,8 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 			assert.Zero(t, task.NextAttemptAt)
 			queryResult := fallbackQuery(t, task)
 			assert.Equal(t, "succeeded", queryResult["status"])
-			assert.Equal(t, "upstream", queryResult["storage_status"])
-			assert.Equal(t, "upstream", queryResult["result_source"])
+			assert.Equal(t, "succeeded", queryResult["storage_status"])
+			assert.NotContains(t, queryResult, "result_source")
 			assert.Equal(t, []any{map[string]any{"url": urls[0]}, map[string]any{"url": urls[1]}}, queryResult["data"])
 			if tc.quota == 0 {
 				assert.Equal(t, "not_billable", task.BillingStatus)
@@ -829,6 +840,102 @@ func TestAsyncImageUpstreamFallbackBilling(t *testing.T) {
 			require.NoError(t, model.DB.Model(&task).Update("expires_at", now-1).Error)
 			require.NoError(t, model.DB.Where("task_id = ?", task.TaskId).Take(&task).Error)
 			assert.False(t, task.ResultsAvailable())
+		})
+	}
+}
+
+func TestAsyncImagePublicQueryDeliveryStatus(t *testing.T) {
+	previousDB, previousLogs := model.DB, model.LOG_DB
+	previousRedis, previousCache := common.RedisEnabled, common.MemoryCacheEnabled
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogs
+		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousCache
+		common.SetDatabaseTypes(previousMain, previousLog)
+	})
+	model.DB = imageRouterDatabase(t, "image-delivery-query")
+	common.SetMainDatabaseType(common.DatabaseType(model.DB.Dialector.Name()))
+	common.RedisEnabled, common.MemoryCacheEnabled = false, false
+	t.Setenv("LOG_SQL_DSN", "")
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = false
+	err := model.InitLogDB()
+	common.IsMasterNode = previousMaster
+	require.NoError(t, err)
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.User{}, &model.Token{}, &model.CanvasGrant{}))
+	require.NoError(t, model.MigrateImageModels(model.DB))
+	user := model.User{Username: "image-delivery-query", Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "deliveryquerytoken", Group: "default", Status: common.TokenStatusEnabled, ExpiredTime: -1}
+	require.NoError(t, model.DB.Create(&token).Error)
+	api := gin.New()
+	SetAsyncImagePublicRouter(api)
+	const signedURL = "https://cdn.example.com/result.png?sig=original%2Bvalue"
+	now := time.Now().Unix()
+
+	for _, tc := range []struct {
+		name, taskStatus, billingStatus, status, stage, storage string
+		httpStatus                                              int
+		upstream, expired                                       bool
+	}{
+		{name: "local upload in progress", taskStatus: model.ImageTaskUploading, billingStatus: "pending", status: "processing", stage: "saving", storage: "pending", httpStatus: http.StatusOK},
+		{name: "local output awaiting settlement", taskStatus: model.ImageTaskBillingPending, billingStatus: "pending", status: "processing", stage: "saving", storage: "pending", httpStatus: http.StatusOK},
+		{name: "upstream output awaiting settlement", taskStatus: model.ImageTaskBillingPending, billingStatus: "pending", status: "processing", stage: "saving", storage: "pending", httpStatus: http.StatusOK, upstream: true},
+		{name: "settled historical upstream output", taskStatus: model.ImageTaskSucceeded, billingStatus: "succeeded", status: "succeeded", stage: "completed", storage: "succeeded", httpStatus: http.StatusOK, upstream: true},
+		{name: "expired upstream output", taskStatus: model.ImageTaskSucceeded, billingStatus: "succeeded", status: "succeeded", stage: "completed", storage: "expired", httpStatus: http.StatusOK, upstream: true, expired: true},
+		{name: "settled local task with missing result manifest", taskStatus: model.ImageTaskSucceeded, billingStatus: "succeeded", httpStatus: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := model.AsyncImageTask{
+				TaskId: "asyncimg_" + common.GetUUID(), UserId: user.Id, TokenId: token.Id,
+				Status: tc.taskStatus, BillingStatus: tc.billingStatus, CreatedAt: now, ExpiresAt: now + 3600,
+			}
+			if tc.taskStatus != model.ImageTaskUploading {
+				task.ResultCount = 1
+			}
+			if tc.expired {
+				task.ExpiresAt = now - 1
+			}
+			if tc.upstream {
+				task.ResultSource = model.ImageResultSourceUpstream
+				links, err := common.Marshal([]string{signedURL})
+				require.NoError(t, err)
+				require.NoError(t, model.DB.Create(&model.AsyncImageEvent{
+					TaskId: task.TaskId, EventKey: common.GetUUID(), EventType: "upstream_result_received",
+					Status: model.ImageTaskUpstreamSucceeded, Message: string(links), CreatedAt: now,
+				}).Error)
+			}
+			require.NoError(t, model.DB.Create(&task).Error)
+
+			const mediaQuery = "/v1/media/tasks_async/"
+			for _, path := range []string{mediaQuery, "/v1/images/tasks_async/", "/v1/tasks_sc/"} {
+				request := httptest.NewRequest(http.MethodGet, path+task.TaskId, nil)
+				request.Header.Set("Authorization", "Bearer "+token.Key)
+				response := httptest.NewRecorder()
+				api.ServeHTTP(response, request)
+				require.Equal(t, tc.httpStatus, response.Code, "%s %s", path, response.Body.String())
+				var result gin.H
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				assert.NotContains(t, result, "result_source")
+				if tc.httpStatus != http.StatusOK {
+					assert.NotContains(t, result, "data")
+					continue
+				}
+				assert.Equal(t, tc.status, result["status"])
+				assert.Equal(t, tc.expired, result["result_expired"])
+				if path == mediaQuery {
+					assert.Equal(t, tc.stage, result["stage"])
+					assert.Equal(t, tc.storage, result["storage_status"])
+				}
+				switch tc.storage {
+				case "succeeded":
+					assert.Equal(t, []any{map[string]any{"url": signedURL}}, result["data"])
+				case "expired":
+					assert.Equal(t, []any{}, result["data"])
+				default:
+					assert.NotContains(t, result, "data")
+				}
+			}
 		})
 	}
 }

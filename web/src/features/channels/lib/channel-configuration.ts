@@ -64,6 +64,7 @@ const CONFIGURATION_BLOCKS = {
       'image_reference_timeout_retry_same_channel',
       'tianyue_media_compatibility',
       'image_resolution_model_mapping',
+      'image_extended_resolutions',
       'tabtab_image_model_profiles',
       'video_resolution_model_mapping',
       'image_max_reference_bytes',
@@ -170,6 +171,7 @@ export function getChannelConfigurationState(
       values.video_reference_transport_mode === 'inline' ||
       values.image_reference_timeout_retry_same_channel ||
       values.image_resolution_model_mapping?.length ||
+      hasConfiguredJson(values.image_extended_resolutions) ||
       (values.type === CHANNEL_TYPE_TABTAB &&
         hasConfiguredJson(values.tabtab_image_model_profiles)) ||
       values.video_resolution_model_mapping?.length ||

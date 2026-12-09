@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isExtendedImageResolution } from '@/lib/image-resolution'
+
 import type { ImageModel } from '../types'
 
 export const IMAGE_RATIOS = [
@@ -66,13 +68,22 @@ export type ImageRequestOptions = {
 
 // Keep workbench choices within the common Task API dimensions. The public
 // endpoint still accepts the provider's wider model-specific API contract.
-export function imageDimensionOptions(model?: ImageModel): {
+export function imageDimensionOptions(
+  model?: ImageModel,
+  editing = false
+): {
   resolutions?: string[]
   ratios?: string[]
 } {
-  const resolutions = model?.capability.resolutions?.length
+  let generationResolutions = model?.capability.resolutions?.length
     ? model.capability.resolutions
     : ['1K', '2K', '4K']
+  if (model?.image_edit_resolutions && model.supports_generation === false) {
+    generationResolutions = []
+  }
+  const resolutions = editing
+    ? (model?.image_edit_resolutions ?? generationResolutions)
+    : generationResolutions
   const parameters = model?.supported_parameters
   const fixedMixed =
     model?.platform === 'mixed' &&
@@ -163,17 +174,26 @@ export function buildImageRequest(options: ImageRequestOptions): {
     background,
   } = options
   const references = parts.filter((part) => part.type === 'image_url')
-  const dimensions = imageDimensionOptions(model)
+  const dimensions = imageDimensionOptions(model, references.length > 0)
+  const editResolutions =
+    references.length > 0 ? model.image_edit_resolutions : undefined
+  const configuredResolutions = editResolutions ?? model.capability.resolutions
   if (
     !model.available ||
+    (references.length === 0 &&
+      model.image_edit_resolutions &&
+      model.supports_generation === false) ||
     !prompt.trim() ||
     !Number.isInteger(count) ||
     count < 1 ||
+    (model.mode === 'async' &&
+      isExtendedImageResolution(resolution) &&
+      count !== 1) ||
     count > Math.min(128, model.capability.max_output_images) ||
     references.length > model.capability.max_reference_images ||
     (model.provider !== 'tabtab' &&
-      model.capability.resolutions?.length &&
-      !model.capability.resolutions.includes(resolution)) ||
+      (editResolutions !== undefined || configuredResolutions?.length) &&
+      !configuredResolutions?.includes(resolution)) ||
     !IMAGE_RATIOS.includes(ratio)
   ) {
     throw new Error('Invalid image request')
@@ -239,6 +259,7 @@ export function buildImageRequest(options: ImageRequestOptions): {
           }
     } else {
       requestedDimensions =
+        isExtendedImageResolution(resolution) ||
         model.platform === 'mixed' ||
         model.protocol === 'gemini_native' ||
         (model.provider === 'newapi' &&

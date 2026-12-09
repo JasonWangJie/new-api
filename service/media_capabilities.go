@@ -59,7 +59,8 @@ func ImageRoutingPlatform(platform string) bool {
 
 func MixedImageChannelRequestSupported(channel model.Channel, request AsyncImageRequest) bool {
 	capability := ImageChannelCapability(channel, request.Model)
-	if !ImageChannelSupportsPlatform(channel, request.Model, "mixed") || !ImageCapabilitySupportsRequest(capability, request) || request.ReferenceImageCount() > channel.GetImageMaxReferenceImages() {
+	if !ImageChannelSupportsPlatform(channel, request.Model, "mixed") || !ImageCapabilitySupportsRequest(capability, request) || request.ReferenceImageCount() > channel.GetImageMaxReferenceImages() ||
+		!ImageChannelSupportsResolution(channel, request.Model, AsyncImageRoutingResolution(request), request.Kind) {
 		return false
 	}
 	if request.Kind == AsyncImageKindUpscale {

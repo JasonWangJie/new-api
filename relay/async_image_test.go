@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -1623,16 +1624,22 @@ func TestMixedGeminiImageRoutingAndExecution(t *testing.T) {
 	require.NoError(t, db.Create(&user).Error)
 	token := model.Token{UserId: user.Id, Key: "mixed-gemini-token", Group: "default", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
 	require.NoError(t, db.Create(&token).Error)
-	catalog, err := common.Marshal([]service.ImageModelCapability{{Id: alias, MediaType: "image", Resolutions: []string{"1K", "2K", "4K"}, MaxOutputImages: 2, MaxReferenceImages: 8}})
+	catalog, err := common.Marshal([]service.ImageModelCapability{{Id: alias, MediaType: "image", Resolutions: []string{"1K", "2K", "4K", "8K"}, MaxOutputImages: 2, MaxReferenceImages: 8}})
 	require.NoError(t, err)
 	policy := model.ImageGroupPolicy{PolicyKey: service.ImageIdentityHash("default", "mixed"), Group: "default", Platform: "mixed", PoolMode: "model_resolution", Enabled: true, AsyncEnabled: true, Models: string(catalog)}
 	require.NoError(t, db.Create(&policy).Error)
 	mapping := fmt.Sprintf(`{%q:"gemini-3.1-flash-image"}`, alias)
 	channel := model.Channel{Id: 45, Type: constant.ChannelTypeGemini, Name: "Gemini mixed fixture", Key: "gemini-test-key", Status: common.ChannelStatusEnabled, Group: "default", Models: alias, ModelMapping: &mapping}
+	channel.SetSetting(dto.ChannelSettings{
+		ImageResolutionModelMapping: dto.ImageResolutionModelMapping{alias: {"2K": "gemini-3.1-flash-image", "8K": "gemini-nano-banana-3"}},
+		ImageExtendedResolutions:    map[string]dto.ImageExtendedResolution{"gemini-nano-banana-3": {TextToImage: []string{"8K"}}},
+	})
+	require.NoError(t, channel.ValidateSettings())
 	require.NoError(t, db.Create(&channel).Error)
 	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: alias, ChannelId: channel.Id, Enabled: true}).Error)
 	key := service.ImagePoolBindingKey(policy, alias, "2K")
 	require.NoError(t, db.Create(&model.ImageChannelPool{BindingKey: key, Group: "default", Platform: "mixed", Mode: policy.PoolMode, Model: alias, Resolution: "2K", ChannelId: channel.Id, Priority: 7}).Error)
+	require.NoError(t, db.Create(&model.ImageChannelPool{BindingKey: service.ImagePoolBindingKey(policy, alias, "8K"), Group: "default", Platform: "mixed", Mode: policy.PoolMode, Model: alias, Resolution: "8K", ChannelId: channel.Id, Priority: 7}).Error)
 	options, err := service.GetImagePoolSelectionOptions(t.Context(), "default", "mixed")
 	require.NoError(t, err)
 	require.Len(t, options.Models, 1)
@@ -1649,6 +1656,7 @@ func TestMixedGeminiImageRoutingAndExecution(t *testing.T) {
 	service.InitHttpClient()
 	for _, tc := range []struct {
 		name, expression, usage string
+		resolution              string
 		reference, missingUsage bool
 		malformedUsage          bool
 		omitUsage               bool
@@ -1659,6 +1667,7 @@ func TestMixedGeminiImageRoutingAndExecution(t *testing.T) {
 		{name: "reference_expression", reference: true, expression: `tier("image", fixed(0.03)) * image_count`, quota: 15000},
 		{name: "token_expression", expression: `tier("tokens", p * 2 + c * 4)`, quota: 140},
 		{name: "token_expression_public_facts", expression: `param("resolution") == "2K" ? tier("tokens", p * 2 + c * 4) : tier("other", p * 20 + c * 40)`, quota: 140},
+		{name: "configured_8k_route_and_price", resolution: "8K", expression: `param("resolution") == "8K" ? tier("8K", fixed(0.06)) * image_count : tier("default", fixed(0.03)) * image_count`, quota: 30000},
 		{name: "explicit_zero_completion", expression: `tier("tokens", p * 2 + c * 4)`, usage: `,"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":0,"totalTokenCount":120}`, quota: 100},
 		{name: "missing_token_usage", expression: `tier("tokens", p * 2 + c * 4)`, missingUsage: true},
 		{name: "missing_usage_in_image_price_condition", expression: `p == 0 ? tier("zero", fixed(0.01)) * image_count : tier("image", fixed(0.03)) * image_count`, missingUsage: true},
@@ -1669,6 +1678,13 @@ func TestMixedGeminiImageRoutingAndExecution(t *testing.T) {
 		{name: "overflow_token_usage", expression: `tier("tokens", p * 2 + c * 4)`, usage: `,"usageMetadata":{"promptTokenCount":9223372036854775809,"candidatesTokenCount":20,"totalTokenCount":120}`, malformedUsage: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			resolution := cmp.Or(tc.resolution, "2K")
+			upstreamModel := "gemini-3.1-flash-image"
+			requestCfg := cfg
+			if resolution == "8K" {
+				upstreamModel = "gemini-nano-banana-3"
+				requestCfg.DownloadMaxBytes = 32
+			}
 			delete(settings.BillingMode, alias)
 			delete(settings.BillingExpr, alias)
 			if tc.expression != "" {
@@ -1676,7 +1692,7 @@ func TestMixedGeminiImageRoutingAndExecution(t *testing.T) {
 			}
 			received := make(chan []byte, 2)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "/v1beta/models/gemini-3.1-flash-image:generateContent", r.URL.Path)
+				assert.Equal(t, "/v1beta/models/"+upstreamModel+":generateContent", r.URL.Path)
 				body, err := io.ReadAll(r.Body)
 				assert.NoError(t, err)
 				received <- body
@@ -1694,7 +1710,7 @@ func TestMixedGeminiImageRoutingAndExecution(t *testing.T) {
 			selectedChannel := channel
 			selectedChannel.BaseURL = &upstream.URL
 			require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("base_url", upstream.URL).Error)
-			request, err := service.ParseAsyncImageRequest([]byte(fmt.Sprintf(`{"model":%q,"prompt":"draw","resolution":"2K","aspect_ratio":"3:2"}`, alias)), "application/json", "/v1/images/generations_async", cfg)
+			request, err := service.ParseAsyncImageRequest([]byte(fmt.Sprintf(`{"model":%q,"prompt":"draw","resolution":%q,"aspect_ratio":"3:2"}`, alias, resolution)), "application/json", "/v1/images/generations_async", cfg)
 			require.NoError(t, err)
 			if tc.reference {
 				request.Kind = "image_to_image"
@@ -1716,13 +1732,13 @@ func TestMixedGeminiImageRoutingAndExecution(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, db.Create(&task).Error)
 			dispatches := 0
-			output, bill, executionErr := ExecuteAsyncImage(t.Context(), task, request, selected, cfg, func() error { dispatches++; return model.MarkAsyncImageDispatched(t.Context(), task, selected.Id) })
+			output, bill, executionErr := ExecuteAsyncImage(t.Context(), task, request, selected, requestCfg, func() error { dispatches++; return model.MarkAsyncImageDispatched(t.Context(), task, selected.Id) })
 			assert.Equal(t, 1, dispatches)
 			require.NotEmpty(t, received)
 			body := <-received
 			var sent dto.GeminiChatRequest
 			require.NoError(t, common.Unmarshal(body, &sent))
-			assert.JSONEq(t, `{"imageSize":"2K","aspectRatio":"3:2"}`, string(sent.GenerationConfig.ImageConfig))
+			assert.JSONEq(t, fmt.Sprintf(`{"imageSize":%q,"aspectRatio":"3:2"}`, resolution), string(sent.GenerationConfig.ImageConfig))
 			if tc.reference {
 				require.Len(t, sent.Contents[0].Parts, 2)
 				require.NotNil(t, sent.Contents[0].Parts[1].InlineData)
@@ -1746,7 +1762,7 @@ func TestMixedGeminiImageRoutingAndExecution(t *testing.T) {
 			require.NoError(t, common.Unmarshal(payload, &recovered))
 			require.NotNil(t, recovered.MixedRouting)
 			require.NotNil(t, recovered.Completion)
-			_, recoveredBill, recoveryErr := ExecuteAsyncImage(t.Context(), task, recovered, selected, cfg, func() error { dispatches++; return nil })
+			_, recoveredBill, recoveryErr := ExecuteAsyncImage(t.Context(), task, recovered, selected, requestCfg, func() error { dispatches++; return nil })
 			assert.Equal(t, 1, dispatches, "completion recovery cannot generate again")
 			assert.Empty(t, received)
 			if tc.missingUsage {

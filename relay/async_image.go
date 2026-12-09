@@ -221,6 +221,9 @@ type huahuoImageDownloader func(context.Context, string, service.ImageRuntimeCon
 func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request service.AsyncImageRequest, channel *model.Channel, cfg service.ImageRuntimeConfig, beforeInvoke func() error, downloadHuahuo huahuoImageDownloader) (*service.AsyncImageOutput, model.AsyncImageBill, error) {
 	huahuo := channel.Type == constant.ChannelTypeTaskPlugin && channel.GetSetting().TaskPluginKey == constant.HuahuoImagePluginKey
 	upscale := request.Kind == service.AsyncImageKindUpscale
+	resolution := service.AsyncImageRoutingResolution(request)
+	extendedResolution := dto.IsExtendedImageResolution(resolution)
+	resultCfg := cfg.ForImageResult(channel, request.Model, resolution)
 	postprocessParent := request.PostprocessContext
 	if postprocessParent == nil {
 		postprocessParent = context.WithoutCancel(ctx)
@@ -228,7 +231,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 	postprocessCtx := postprocessParent
 	if request.Completion != nil {
 		var cancelPostprocess context.CancelFunc
-		postprocessCtx, cancelPostprocess = context.WithTimeout(postprocessParent, time.Duration(max(1, cfg.UploadTimeout, cfg.DownloadTimeout))*time.Second)
+		postprocessCtx, cancelPostprocess = context.WithTimeout(postprocessParent, time.Duration(max(1, cfg.UploadTimeout, resultCfg.DownloadTimeout))*time.Second)
 		defer cancelPostprocess()
 		ctx = postprocessCtx
 	}
@@ -265,6 +268,9 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		return nil, model.AsyncImageBill{}, err
 	}
 	limit := int64(dto.MaxImageN) * cfg.DownloadMaxBytes * 2
+	if extendedResolution {
+		limit = resultCfg.DownloadMaxBytes*2 + 1<<20
+	}
 	writer := &asyncImageResponseWriter{Headers: make(http.Header), Limit: limit}
 	c, _ := gin.CreateTestContext(writer)
 	c.Set("async_image_response_limit", limit)
@@ -336,9 +342,9 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 			return nil, model.AsyncImageBill{}, errors.New("completed upstream image request is missing its billing reservation")
 		}
 		funding := model.ImageFundingSelection{Source: request.Reservation.FundingSource, SubscriptionId: request.Reservation.SubscriptionId}
-		return finalizeAsyncImageCompletion(postprocessCtx, c, task, info, request, *completion, cfg, funding, downloadHuahuo)
+		return finalizeAsyncImageCompletion(postprocessCtx, c, task, info, request, *completion, resultCfg, funding, downloadHuahuo)
 	}
-	if request.MixedRouting != nil || len(channel.GetSetting().ImageResolutionModelMapping[request.Model]) > 0 {
+	if request.MixedRouting != nil || extendedResolution || len(channel.GetSetting().ImageResolutionModelMapping[request.Model]) > 0 {
 		mapped := &relaycommon.RelayInfo{OriginModelName: request.Model, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: request.Model}}
 		if err := helper.ModelMappedHelper(c, mapped, nil); err != nil {
 			return nil, model.AsyncImageBill{}, err
@@ -798,7 +804,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		if err := validateAsyncImageResolutionModel(c, body, false); err != nil {
 			return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_request", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
 		}
-		if request.MixedRouting != nil && !accepted {
+		if (request.MixedRouting != nil || extendedResolution) && !accepted {
 			if err := validateMixedGeminiImageSubmission(body, executionRequest); err != nil {
 				return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_request", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
 			}
@@ -819,7 +825,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 				if err := service.ValidateUpstreamAsyncImageSubmitCount(submitRequest, request.Count); err != nil {
 					return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_request", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
 				}
-				if request.MixedRouting != nil {
+				if request.MixedRouting != nil || extendedResolution {
 					reader, err := submitRequest.GetBody()
 					if err != nil {
 						return nil, model.AsyncImageBill{}, err
@@ -1039,12 +1045,12 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		}
 		completion.URLs, completion.Profile = append([]string(nil), urls...), profile
 	}
-	postprocessCtx, cancelPostprocess := context.WithTimeout(postprocessParent, time.Duration(max(1, cfg.UploadTimeout, cfg.DownloadTimeout))*time.Second)
+	postprocessCtx, cancelPostprocess := context.WithTimeout(postprocessParent, time.Duration(max(1, cfg.UploadTimeout, resultCfg.DownloadTimeout))*time.Second)
 	defer cancelPostprocess()
 	if err := service.PersistAsyncImageCompletion(postprocessCtx, &task, request, completion); err != nil {
 		if errors.Is(err, service.ErrAsyncImageCompletionTooLarge) {
 			common.SysLog("async image completion exceeds its durable checkpoint limit: " + task.TaskId)
-			output, bill, finalizeErr := finalizeAsyncImageCompletion(postprocessCtx, c, task, info, request, completion, cfg, funding, downloadHuahuo)
+			output, bill, finalizeErr := finalizeAsyncImageCompletion(postprocessCtx, c, task, info, request, completion, resultCfg, funding, downloadHuahuo)
 			if finalizeErr != nil {
 				// No response was saved. A local failure cannot authorize another
 				// generation; a known provider job can still be queried in place.
@@ -1054,7 +1060,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		}
 		return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 608, InternalCode: "completion_persist_failed", Message: "Upstream image completion could not be durably persisted", ExecutionUnknown: true}
 	}
-	return finalizeAsyncImageCompletion(postprocessCtx, c, task, info, request, completion, cfg, funding, downloadHuahuo)
+	return finalizeAsyncImageCompletion(postprocessCtx, c, task, info, request, completion, resultCfg, funding, downloadHuahuo)
 }
 
 // finalizeAsyncImageCompletion consumes durable upstream evidence and never

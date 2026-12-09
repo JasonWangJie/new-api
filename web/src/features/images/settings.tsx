@@ -349,6 +349,11 @@ const RUNTIME_FIELD_REFERENCES: readonly RuntimeFieldReference[] = [
     description: 'Maximum downloaded bytes allowed for each reference image.',
   },
   {
+    key: 'extended_result_download_max_bytes',
+    description:
+      'Maximum downloaded bytes for an image result using an additional resolution.',
+  },
+  {
     key: 'download_max_pixels',
     description: 'Maximum decoded pixels allowed for each reference image.',
   },

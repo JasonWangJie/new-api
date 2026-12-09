@@ -46,6 +46,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
+import { isExtendedImageResolution } from '@/lib/image-resolution'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -155,7 +156,7 @@ function WorkbenchSession({
   const [parts, setParts] = useState<ReferencePart[]>([
     { id: 'reference-urls', type: 'image_urls', value: '' },
   ])
-  const [resolution, setResolution] = useState('1K')
+  const [resolutionChoice, setResolution] = useState('1K')
   const [ratio, setRatio] = useState('1:1')
   const [quality, setQuality] = useState('')
   const [format, setFormat] = useState('')
@@ -205,6 +206,15 @@ function WorkbenchSession({
   const model = models.find(
     (candidate) => `${candidate.platform}:${candidate.id}` === modelId
   )
+  const editingImage = parts.some(
+    (part) => part.type !== 'text' && part.value.trim()
+  )
+  const dimensionOptions = imageDimensionOptions(model, editingImage)
+  const resolution = dimensionOptions.resolutions?.includes(resolutionChoice)
+    ? resolutionChoice
+    : (dimensionOptions.resolutions?.[0] ?? 'AUTO')
+  const singleOutput =
+    model?.mode === 'async' && isExtendedImageResolution(resolution)
   const task = useQuery({
     queryKey: ['workbench-image-task', userId, taskId],
     queryFn: ({ signal }) => getImageTask(false, taskId, signal),
@@ -429,7 +439,7 @@ function WorkbenchSession({
             resolution,
             ratio,
             quality,
-            count,
+            count: singleOutput ? 1 : count,
             format,
             background,
           })
@@ -544,7 +554,6 @@ function WorkbenchSession({
   const dimensions = model
     ? imageRequestDimensions(model, resolution, ratio)
     : undefined
-  const dimensionOptions = imageDimensionOptions(model)
   const supportedParameters = model?.supported_parameters ?? []
   const isTabtab = model?.provider === 'tabtab'
   return (
@@ -814,6 +823,7 @@ function WorkbenchSession({
                   />
                 ) : null}
                 {model &&
+                  !singleOutput &&
                   model.capability.max_output_images > 1 &&
                   model.protocol !== 'gemini_native' &&
                   (model.provider || model.platform !== 'gemini') && (

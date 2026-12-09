@@ -541,6 +541,13 @@ func TestCanvasUpstreamImageManifestUsesPrivateContentBridge(t *testing.T) {
 		require.Equal(t, 200, response.Code, response.Body.String())
 		assert.Contains(t, response.Body.String(), contentPath)
 		assert.NotContains(t, response.Body.String(), "provider-result-canary")
+		var query gin.H
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &query))
+		assert.Equal(t, "succeeded", query["status"])
+		assert.NotContains(t, query, "result_source")
+		if prefix == "/v1/media/tasks_async/" {
+			assert.Equal(t, "succeeded", query["storage_status"])
+		}
 	}
 	jwt, _, err := service.IssueAccessToken(f.identity)
 	require.NoError(t, err)

@@ -19,9 +19,10 @@ const storedResultFilePath = "/v1/media/files/"
 var storedResultFileIDPattern = regexp.MustCompile(`^(img_|vid_)[0-9a-f]{32}$`)
 
 type ImageResultFileOwner struct {
-	UserId    int
-	TokenId   int
-	ExpiresAt int64
+	UserId              int
+	TokenId             int
+	ExpiresAt           int64
+	RequestedResolution string
 }
 
 // ImageTasksWithDeletedResults identifies confirmed cleanup without treating a
@@ -155,7 +156,7 @@ func ReadImageResultFile(ctx context.Context, filename string, now int64) (model
 	}
 	task, err := imageResultFileTask(ctx, object, now)
 	if err == nil {
-		return object, ImageResultFileOwner{UserId: task.UserId, TokenId: task.TokenId, ExpiresAt: task.ExpiresAt}, nil
+		return object, ImageResultFileOwner{UserId: task.UserId, TokenId: task.TokenId, ExpiresAt: task.ExpiresAt, RequestedResolution: task.RequestedResolution}, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) || object.Status != "active" || object.Class != "temporary" || object.ExpiresAt <= now {
 		return object, owner, err

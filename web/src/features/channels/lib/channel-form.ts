@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { isExtendedImageResolution } from '@/lib/image-resolution'
+
 import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_TYPE_NEW_API,
@@ -88,8 +90,19 @@ export const VIDEO_MODEL_RESOLUTION_FIELDS = [
   { label: '4k', field: 'resolution_4k' },
 ] as const
 
+function validResolutionModelName(value: string): boolean {
+  return (
+    !!value &&
+    new TextEncoder().encode(value).length <= 255 &&
+    !/[\p{Cc}*]/u.test(value)
+  )
+}
+
 function validateResolutionMappings<Field extends string>(
-  rows: (Record<Field, string> & { model: string })[],
+  rows: (Record<Field, string> & {
+    model: string
+    additional_resolutions?: string
+  })[],
   ctx: z.RefinementCtx,
   resolutions: readonly { field: Field }[]
 ) {
@@ -101,11 +114,7 @@ function validateResolutionMappings<Field extends string>(
     ] as const) {
       const value = row[field].trim()
       if (field !== 'model' && !value) continue
-      if (
-        !value ||
-        new TextEncoder().encode(value).length > 255 ||
-        /[\p{Cc}*]/u.test(value)
-      ) {
+      if (!validResolutionModelName(value)) {
         ctx.addIssue({
           code: 'custom',
           path: [index, field],
@@ -123,7 +132,10 @@ function validateResolutionMappings<Field extends string>(
       })
     }
     sources.add(source)
-    if (!resolutions.some(({ field }) => row[field].trim())) {
+    if (
+      !row.additional_resolutions?.trim() &&
+      !resolutions.some(({ field }) => row[field].trim())
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: [index, resolutions[0].field],
@@ -140,11 +152,38 @@ const imageResolutionMappingSchema = z
       resolution_1k: z.string(),
       resolution_2k: z.string(),
       resolution_4k: z.string(),
+      additional_resolutions: z.string().optional(),
     })
   )
-  .superRefine((rows, ctx) =>
+  .superRefine((rows, ctx) => {
     validateResolutionMappings(rows, ctx, IMAGE_MODEL_RESOLUTION_FIELDS)
-  )
+    for (const [index, row] of rows.entries()) {
+      try {
+        const extra = parseOptionalJson(row.additional_resolutions)
+        if (
+          extra === undefined ||
+          (isJsonObjectValue(extra) &&
+            Object.entries(extra).length > 0 &&
+            Object.entries(extra).every(
+              ([tier, model]) =>
+                isExtendedImageResolution(tier) &&
+                typeof model === 'string' &&
+                validResolutionModelName(model.trim())
+            ))
+        ) {
+          continue
+        }
+      } catch {
+        // Report invalid JSON through the field-level validation below.
+      }
+      ctx.addIssue({
+        code: 'custom',
+        path: [index, 'additional_resolutions'],
+        message:
+          'Enter a JSON object mapping additional image resolutions to upstream models.',
+      })
+    }
+  })
 
 const videoResolutionMappingSchema = z
   .array(
@@ -250,6 +289,33 @@ function isOptionalJsonObject(value: string | undefined): boolean {
     return false
   }
 }
+
+const extendedImageTiersSchema = z
+  .array(z.string().refine(isExtendedImageResolution))
+  .refine((tiers) => new Set(tiers).size === tiers.length)
+
+const imageExtendedResolutionsSchema = z.record(
+  z
+    .string()
+    .refine(
+      (value) => value === value.trim() && validResolutionModelName(value)
+    ),
+  z
+    .strictObject({
+      text_to_image: extendedImageTiersSchema.optional(),
+      image_to_image: extendedImageTiersSchema.optional(),
+      download_max_bytes: z
+        .number()
+        .int()
+        .min(0)
+        .max(200 * 1024 * 1024)
+        .optional(),
+      download_timeout_seconds: z.number().int().min(0).max(600).optional(),
+    })
+    .refine((profile) =>
+      Boolean(profile.text_to_image?.length || profile.image_to_image?.length)
+    )
+)
 
 function isOptionalModelMapping(value: string | undefined): boolean {
   try {
@@ -422,6 +488,20 @@ export const channelFormSchema = z
     tianyue_media_compatibility: z.boolean().optional(),
     image_reference_timeout_retry_same_channel: z.boolean().optional(),
     image_resolution_model_mapping: imageResolutionMappingSchema.optional(),
+    image_extended_resolutions: z
+      .string()
+      .optional()
+      .refine((value) => {
+        try {
+          const object = parseOptionalJson(value)
+          return (
+            object === undefined ||
+            imageExtendedResolutionsSchema.safeParse(object).success
+          )
+        } catch {
+          return false
+        }
+      }, 'Enter valid additional image resolutions for each upstream model.'),
     video_resolution_model_mapping: videoResolutionMappingSchema.optional(),
     image_max_reference_bytes: imageChannelLimitSchema(
       IMAGE_CHANNEL_EXECUTION_LIMITS.image_max_reference_bytes
@@ -699,6 +779,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   tianyue_media_compatibility: false,
   image_reference_timeout_retry_same_channel: false,
   image_resolution_model_mapping: [],
+  image_extended_resolutions: '',
   video_resolution_model_mapping: [],
   image_max_reference_bytes: undefined,
   image_attempt_timeout_seconds: undefined,
@@ -762,6 +843,7 @@ export function transformChannelToFormDefaults(
     image_resolution_model_mapping: [] as NonNullable<
       ChannelFormValues['image_resolution_model_mapping']
     >,
+    image_extended_resolutions: '',
     video_resolution_model_mapping: [] as NonNullable<
       ChannelFormValues['video_resolution_model_mapping']
     >,
@@ -819,14 +901,24 @@ export function transformChannelToFormDefaults(
         image_resolution_model_mapping: Object.entries(
           (parsed.image_resolution_model_mapping || {}) as Record<
             string,
-            Partial<Record<'1K' | '2K' | '4K', string>>
+            Record<string, string>
           >
         ).map(([model, resolutions]) => ({
           model,
           resolution_1k: resolutions['1K'] || '',
           resolution_2k: resolutions['2K'] || '',
           resolution_4k: resolutions['4K'] || '',
+          additional_resolutions: JSON.stringify(
+            Object.fromEntries(
+              Object.entries(resolutions).filter(([tier]) =>
+                isExtendedImageResolution(tier)
+              )
+            )
+          ).replace(/^\{\}$/, ''),
         })),
+        image_extended_resolutions: parsed.image_extended_resolutions
+          ? JSON.stringify(parsed.image_extended_resolutions, null, 2)
+          : '',
         video_resolution_model_mapping: Object.entries(
           (parsed.video_resolution_model_mapping || {}) as NonNullable<
             ChannelSettings['video_resolution_model_mapping']
@@ -1055,14 +1147,30 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     settingObj.image_resolution_model_mapping = Object.fromEntries(
       formData.image_resolution_model_mapping.map((row) => [
         row.model.trim(),
-        Object.fromEntries(
-          IMAGE_MODEL_RESOLUTION_FIELDS.map(({ label, field }) => [
-            label,
-            row[field].trim(),
-          ]).filter(([, target]) => target)
-        ),
+        {
+          ...Object.fromEntries(
+            IMAGE_MODEL_RESOLUTION_FIELDS.map(({ label, field }) => [
+              label,
+              row[field].trim(),
+            ]).filter(([, target]) => target)
+          ),
+          ...Object.fromEntries(
+            Object.entries(
+              (parseOptionalJson(row.additional_resolutions) ?? {}) as Record<
+                string,
+                string
+              >
+            ).map(([tier, target]) => [tier, target.trim()])
+          ),
+        },
       ])
     )
+  }
+  if (formData.image_extended_resolutions?.trim()) {
+    settingObj.image_extended_resolutions =
+      imageExtendedResolutionsSchema.parse(
+        parseOptionalJson(formData.image_extended_resolutions)
+      )
   }
   if (
     formData.type === CHANNEL_TYPE_TASK_PLUGIN &&

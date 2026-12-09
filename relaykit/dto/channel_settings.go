@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -31,7 +32,8 @@ type ChannelSettings struct {
 	TianyueMediaCompatibility             bool                            `json:"tianyue_media_compatibility,omitempty"`
 	// ImageResolutionModelMapping selects final upstream names for asynchronous
 	// images only. A configured model cannot use a tier absent from its map.
-	ImageResolutionModelMapping ImageResolutionModelMapping `json:"image_resolution_model_mapping,omitempty"`
+	ImageResolutionModelMapping ImageResolutionModelMapping        `json:"image_resolution_model_mapping,omitempty"`
+	ImageExtendedResolutions    map[string]ImageExtendedResolution `json:"image_extended_resolutions,omitempty"`
 	// VideoResolutionModelMapping selects the final upstream model for a public
 	// model and exact mixed asynchronous video resolution.
 	VideoResolutionModelMapping VideoResolutionModelMapping `json:"video_resolution_model_mapping,omitempty"`
@@ -50,6 +52,32 @@ type ChannelSettings struct {
 
 type ImageResolutionModelMapping map[string]map[string]string
 type VideoResolutionModelMapping map[string]map[string]string
+
+const MaxExtendedImageResultBytes = 200 << 20
+
+// ImageExtendedResolution describes additional tiers for an exact upstream model.
+type ImageExtendedResolution struct {
+	TextToImage            []string `json:"text_to_image,omitempty"`
+	ImageToImage           []string `json:"image_to_image,omitempty"`
+	DownloadMaxBytes       int64    `json:"download_max_bytes,omitempty"`
+	DownloadTimeoutSeconds int      `json:"download_timeout_seconds,omitempty"`
+}
+
+func ImageResolutionTierK(resolution string) int {
+	value, ok := strings.CutSuffix(resolution, "K")
+	if !ok || len(value) == 0 || len(value) > 2 || value[0] < '1' || value[0] > '9' {
+		return 0
+	}
+	tier, err := strconv.Atoi(value)
+	if err != nil || tier == 3 || tier > 32 {
+		return 0
+	}
+	return tier
+}
+
+func IsExtendedImageResolution(resolution string) bool {
+	return ImageResolutionTierK(resolution) > 4
+}
 
 // UnmarshalJSON rejects ambiguous duplicate rules instead of accepting the
 // last JSON object member silently. Decoding still uses the module's codec.
@@ -141,9 +169,7 @@ func (s *ChannelSettings) ValidateImageGeneration() error {
 		}
 		names := []string{source}
 		for resolution, target := range targets {
-			switch resolution {
-			case "1K", "2K", "4K":
-			default:
+			if ImageResolutionTierK(resolution) == 0 {
 				return fmt.Errorf("invalid image resolution mapping tier: %s", resolution)
 			}
 			names = append(names, target)
@@ -152,6 +178,29 @@ func (s *ChannelSettings) ValidateImageGeneration() error {
 			if name == "" || name != strings.TrimSpace(name) || len(name) > 255 || !utf8.ValidString(name) || strings.Contains(name, "*") || strings.ContainsFunc(name, unicode.IsControl) {
 				return fmt.Errorf("invalid model name in image resolution mapping")
 			}
+		}
+	}
+	for name, profile := range s.ImageExtendedResolutions {
+		if name == "" || name != strings.TrimSpace(name) || len(name) > 255 || !utf8.ValidString(name) || strings.Contains(name, "*") || strings.ContainsFunc(name, unicode.IsControl) {
+			return fmt.Errorf("invalid upstream model name in image extended resolutions")
+		}
+		if len(profile.TextToImage)+len(profile.ImageToImage) == 0 {
+			return fmt.Errorf("image extended resolutions require at least one tier for %s", name)
+		}
+		for _, tiers := range [][]string{profile.TextToImage, profile.ImageToImage} {
+			seen := make(map[string]bool, len(tiers))
+			for _, tier := range tiers {
+				if !IsExtendedImageResolution(tier) || seen[tier] {
+					return fmt.Errorf("invalid or duplicate extended image resolution: %s", tier)
+				}
+				seen[tier] = true
+			}
+		}
+		if profile.DownloadMaxBytes < 0 || profile.DownloadMaxBytes > MaxExtendedImageResultBytes {
+			return fmt.Errorf("invalid extended image result download limit: %d", profile.DownloadMaxBytes)
+		}
+		if profile.DownloadTimeoutSeconds < 0 || profile.DownloadTimeoutSeconds > 600 {
+			return fmt.Errorf("invalid extended image result download timeout: %d", profile.DownloadTimeoutSeconds)
 		}
 	}
 	if s.ImageMaxReferenceImages != nil && (*s.ImageMaxReferenceImages < 0 || *s.ImageMaxReferenceImages > MaxImageN) {

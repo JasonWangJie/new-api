@@ -217,6 +217,14 @@ test('output options state model scope and frame bounds without adding format-sp
   expect(
     screen.getByText(/Poll query_url with the submitting API key/)
   ).toHaveTextContent('stage=completed and status=succeeded')
+  const delivery = screen.getByText(
+    /for both locally saved images and upstream links/
+  )
+  expect(delivery).toHaveTextContent('storage_status=succeeded')
+  expect(delivery).toHaveTextContent('Public image queries omit result_source')
+  expect(delivery).toHaveTextContent(
+    'Keep polling during saving and settlement.'
+  )
   expect(
     screen.getByText(/Statistics cover the authenticated user/)
   ).toHaveTextContent('across all API keys and workbench tasks')
@@ -299,4 +307,7 @@ test('Traditional Chinese translates scenarios, output options and polling while
       ]
     )
   ).toHaveTextContent('請繼續輪詢原本的 query_url')
+  expect(screen.getByText(/公開圖片查詢省略 result_source/)).toHaveTextContent(
+    '儲存或結算期間請繼續輪詢'
+  )
 })

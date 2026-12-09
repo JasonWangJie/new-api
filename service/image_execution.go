@@ -152,6 +152,9 @@ func (snapshot imageExecutionSnapshot) candidates(policy model.ImageGroupPolicy,
 		if err != nil || !available || !ImageChannelSupportsPlatform(mapped, name, policy.Platform) {
 			continue
 		}
+		if !ImageChannelSupportsResolution(mapped, name, resolution, "text_to_image") {
+			continue
+		}
 		capability := ImageChannelCapability(mapped, name)
 		if !capability.Generate || synchronous && !SynchronousImageChannelSupported(mapped, name, "/v1/images/generations") {
 			continue

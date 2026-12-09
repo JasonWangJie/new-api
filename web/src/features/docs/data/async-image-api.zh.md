@@ -98,9 +98,9 @@ curl -sS "$BASE_URL/v1/media/tasks_async/asyncimg_example" \
 | --- | --- | --- | --- |
 | `model` | string | 必需 | 已开通且支持本次操作的模型名 |
 | `prompt` | string | 必需 | 去除首尾空白后非空，最多 64 KiB |
-| `n` | integer | 默认 1 | 1–128；所选模型可能限制得更小 |
+| `n` | integer | 默认 1 | 1–128，模型可设更小的上限。8K 等扩展档位每次提交一张 |
 | `size` | string | 可选 | 如 `1024x1024`、`auto`，须符合模型能力 |
-| `resolution` | string | 可选 | `1K`、`2K`、`4K`、`AUTO`；明确支持的模型可用 `0.5K` |
+| `resolution` | string | 可选 | `1K`、`2K`、`4K`、`AUTO`；明确支持的模型可用 `0.5K`，以当前模型和操作实际开通的规格为准。部分模型可用 8K 等扩展档位 |
 | `aspect_ratio` | string | 可选 | `auto` 或模型支持的比例，如 `1:1`、`16:9` |
 | `quality`、`background` | string | 可选 | 使用所选模型支持的值 |
 | `output_format` | string | 可选 | 格式能力依模型；OpenAI 2.6 图片格式扩展见第 4.3 节 |
@@ -117,6 +117,8 @@ curl -sS "$BASE_URL/v1/media/tasks_async/asyncimg_example" \
 同时填写 `size`、`resolution`、`aspect_ratio` 时应彼此一致。原生像素尺寸用于分辨率路由，具体生成尺寸还由模型与执行协议决定；参数不能强迫模型输出其不支持的尺寸。显式 0 或 false 不代表省略，`n=0` 等非法值在受理前拒绝。模型特有的数量别名也受数量边界与冲突检查。
 
 使用 OpenAI 官方图像接口时，服务将请求的尺寸规格转换为 `size`，实际可用的像素尺寸取决于所选模型。
+
+以已开通 8K 文生图的 `gemini-nano-banana-3` 为例，可在文生图请求中使用 `"resolution":"8K"`、`"aspect_ratio":"1:1"` 和 `"n":1`。Gemini 兼容异步入口使用 `extra_body.google.image_config.image_size` 指定 `8K`。模型或本次文生图、参考图编辑未开通所选档位时，请求返回 HTTP 400。扩展档位成品默认单张下载上限为 200 MiB（209,715,200 字节），实际限制以站点及渠道的配置为准。
 
 ### 4.2 两个调用场景
 
@@ -396,7 +398,7 @@ curl -i -sS "$BASE_URL/v1/videos/extensions_async" \
 | `stage` | `queued`、`generating`、`saving`、`completed`、`failed` |
 | `status` | 细分状态；图片生成中常为 `processing`，完成为 `succeeded` |
 | `progress` | 0–100 展示进度，不等于完成承诺 |
-| `billing_status`、`storage_status` | 计费与存储状态；图片／视频可能使用不同细分值 |
+| `billing_status`、`storage_status` | 计费与存储状态。图片可交付时 `storage_status` 为 `succeeded`，包含上游直链 |
 | `quota`、`cost` | 已知费用；图片提供 `quota`，视频还提供 `cost`；示例数值不是固定售价 |
 | `error_code`、`fail_reason` / `error_message` | 任务失败原因；图片公共错误码见第 7 节 |
 | `data` | 结果数组；图片未有结果时通常省略，视频可为空数组 |
@@ -452,7 +454,9 @@ curl -i -sS "$BASE_URL/v1/videos/extensions_async" \
 
 以 `stage=completed`、`status=succeeded` 且 `data` 非空为结果可用条件。图片结果被定时策略确认删除后，查询仍返回 HTTP 200、`status=succeeded`，同时返回 `result_expired=true`、空 `data`；统一媒体查询返回 `storage_status=expired`，任务详情不再提供这些结果链接。图片对象缺失或删除尚未确认时仍按存储不可用处理，不冒充正常清理。产物过期不会把曾经成功的任务改成生成失败：可保留 `status=succeeded`，同时返回 `result_expired=true`、空 `data` 或 `storage_status=expired`。`stage=saving` 且保存／计费失败时，应恢复原任务；不能只看到上游已完成或结果数组非空就认为本站流程成功。
 
-任务默认下载并保存为本站产物。执行渠道启用上游链接交付后，整单符合直链条件的图片或视频在结算完成后返回 `status: "succeeded"`、`result_source: "upstream"` 和 `data[].url`。统一媒体查询还返回 `storage_status: "upstream"`，其中视频产物项包含 `data[].source: "upstream"`。任一产物不符合直链条件时，整单按本站保存流程处理。部分本站保存任务在下载失败后也可按既有规则交付上游链接。
+图片在保存或结算期间，统一媒体查询返回 `status: "processing"`、`stage: "saving"` 和 `storage_status: "pending"`，省略 `data`。全部图片可交付且结算完成后，本站保存和上游直链均返回 `status: "succeeded"` 和 `data[].url`，统一媒体查询同时返回 `stage: "completed"` 和 `storage_status: "succeeded"`。公开图片查询省略 `result_source`。
+
+任务默认下载并保存为本站产物。渠道启用上游链接交付后，整单符合直链条件的图片或视频在结算完成后通过 `data[].url` 交付上游链接，保留完整签名参数。视频直链的统一媒体查询返回 `storage_status: "upstream"`、`result_source: "upstream"`，视频产物项包含 `data[].source: "upstream"`。任一产物不符合直链条件时，整单按本站保存流程处理。部分本站保存任务在下载失败后也可按既有规则交付上游链接。
 
 上游链接交付跳过本站文件下载、内容校验和存储，结果不含本站生成的文件 ID、实测尺寸、文件大小或校验和。已返回的上游地址受供应商的有效期和访问规则限制，建议及时保存。任务产物到期后查询停止返回链接，原任务仍为成功，已发生的结算仍可查询。
 

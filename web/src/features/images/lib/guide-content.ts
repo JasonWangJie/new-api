@@ -152,9 +152,9 @@ export function asyncImageGuide(
         ],
         [
           'size / resolution / aspect_ratio',
-          t(
-            'Optional model-specific geometry. Explicit size and resolution must agree; check supported values before sending.'
-          ),
+          `${t(
+            'Use the resolutions enabled for the model and operation. For 8K, send resolution explicitly and set n to 1. Unsupported combinations return HTTP 400 before creating a task.'
+          )} ${t('Each result at an additional resolution has a default download limit of 200 MiB.')}`,
         ],
         [
           'quality / background / response_format',
@@ -405,6 +405,9 @@ export function asyncImageGuide(
       paragraphs: [
         t(
           'Poll query_url with the submitting API key. Stages are queued, generating, saving, completed and failed. Download data[].url after stage=completed and status=succeeded, provided result_expired is not true and data is available.'
+        ),
+        t(
+          'For images, the unified media query returns storage_status=succeeded for both locally saved images and upstream links once all results are ready and billing is complete. Public image queries omit result_source. Keep polling during saving and settlement.'
         ),
         t(
           'If the service retries a confirmed image generation failure, the same task may return to queued or generating. Keep polling its original query_url until the task finishes.'

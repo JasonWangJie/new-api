@@ -174,7 +174,10 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 				}
 			}
 			resolutions := make([]string, 0, len(capability.Resolutions))
+			editResolutions := make([]string, 0, len(capability.Resolutions))
+			hasExtendedResolution := false
 			var channels []model.Channel
+			var extendedEditChannels []model.Channel
 			mixedMaxOutput := min(capability.MaxOutputImages, dto.MaxImageN)
 			candidateResolutions := slices.Clone(capability.Resolutions)
 			if (platform == "tabtab" || platform == "mixed") && !slices.Contains(candidateResolutions, "AUTO") {
@@ -186,7 +189,26 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 					imageManagementError(c, 503, err)
 					return
 				}
+				extended := dto.IsExtendedImageResolution(resolution)
+				if extended {
+					hasExtendedResolution = true
+					matched := false
+					for _, channel := range candidates {
+						member := service.ImageChannelCapability(channel, capability.Id)
+						if (platform == "mixed" || member.Provider == platform) && (member.Edit || member.ReferenceField != "") &&
+							service.ImageChannelSupportsResolution(channel, capability.Id, resolution, "image_to_image") {
+							matched = true
+							extendedEditChannels = append(extendedEditChannels, channel)
+						}
+					}
+					if matched {
+						editResolutions = append(editResolutions, resolution)
+					}
+				}
 				candidates = slices.DeleteFunc(candidates, func(channel model.Channel) bool {
+					if !service.ImageChannelSupportsResolution(channel, capability.Id, resolution, "text_to_image") {
+						return true
+					}
 					if platform == "mixed" {
 						size, err := service.MapOpenAIImageDimensions(resolution, "")
 						if err != nil {
@@ -200,7 +222,7 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 						// at one. Overrides can make admissible counts non-monotonic,
 						// so only extend the range while every count remains valid.
 						// API requests still select from the full pool for their n.
-						for count := 2; count <= mixedMaxOutput; count++ {
+						for count := 2; !extended && count <= mixedMaxOutput; count++ {
 							probe.Count = count
 							if !service.MixedImageChannelRequestSupported(channel, probe) {
 								mixedMaxOutput = count - 1
@@ -228,11 +250,14 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 				})
 				if len(candidates) > 0 {
 					resolutions = append(resolutions, resolution)
+					if !extended {
+						editResolutions = append(editResolutions, resolution)
+					}
 					channels = append(channels, candidates...)
 				}
 			}
 			capability.Resolutions = resolutions
-			if len(resolutions) == 0 {
+			if len(resolutions) == 0 && len(extendedEditChannels) == 0 {
 				continue
 			}
 			if !policy.AsyncEnabled {
@@ -244,6 +269,9 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 				channels = slices.DeleteFunc(channels, func(channel model.Channel) bool {
 					return service.ImageChannelCapability(channel, capability.Id).Provider != platform
 				})
+			}
+			if len(channels) == 0 {
+				channels = extendedEditChannels
 			}
 			if len(channels) == 0 {
 				continue
@@ -279,6 +307,12 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 					continue
 				}
 			}
+			if hasExtendedResolution {
+				declared.Generate = len(resolutions) > 0
+				if len(extendedEditChannels) > 0 && capability.MaxReferenceImages > 0 && len(resolutions) == 0 {
+					declared.Edit = true
+				}
+			}
 			if !declared.Edit && declared.ReferenceField == "" {
 				capability.MaxReferenceImages = 0
 			}
@@ -288,6 +322,9 @@ func GetImageWorkbenchCapabilities(c *gin.Context) {
 			seenModels[capability.Id] = true
 			eligibleCount++
 			entry := gin.H{"media_type": "image", "supports_generation": declared.Generate, "supports_edit": declared.Edit, "supports_reference_generation": declared.ReferenceField != "", "supported_parameters": declared.Parameters, "id": capability.Id, "label": capability.Label, "platform": platform, "mode": mode, "protocol": declared.Protocol, "capability": capability, "available": available}
+			if hasExtendedResolution {
+				entry["image_edit_resolutions"] = editResolutions
+			}
 			if platform != "mixed" {
 				entry["provider"] = platform
 			}

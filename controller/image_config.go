@@ -198,7 +198,7 @@ func PreviewMediaRouting(c *gin.Context) {
 		if input.Operation == "" {
 			input.Operation = "text_to_image"
 		}
-		if !slices.Contains([]string{"0.5K", "1K", "2K", "4K", "AUTO"}, input.Resolution) || !slices.Contains([]string{"text_to_image", "image_to_image"}, input.Operation) {
+		if (input.Resolution != "0.5K" && input.Resolution != "AUTO" && dto.ImageResolutionTierK(input.Resolution) == 0) || !slices.Contains([]string{"text_to_image", "image_to_image"}, input.Operation) {
 			imageManagementError(c, http.StatusBadRequest, errors.New("Invalid image routing dimensions"))
 			return
 		}
@@ -485,7 +485,7 @@ func SaveImageChannelPool(c *gin.Context) {
 		imageManagementError(c, http.StatusBadRequest, errors.New("Image upscale requires a model-only channel pool"))
 		return
 	}
-	if input.Mode != "model" && input.Resolution != "1K" && input.Resolution != "2K" && input.Resolution != "4K" {
+	if input.Mode != "model" && dto.ImageResolutionTierK(input.Resolution) == 0 {
 		imageManagementError(c, 400, errors.New("Invalid pool resolution"))
 		return
 	}

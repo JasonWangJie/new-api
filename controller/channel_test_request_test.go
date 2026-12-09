@@ -251,7 +251,7 @@ func TestDirectOpenAIResponsesKeepsExistingParameters(t *testing.T) {
 func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.User{}, &model.Log{}, &model.AsyncImageTask{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.User{}, &model.Log{}, &model.AsyncImageTask{}, &model.Option{}))
 	previousDB, previousLog := model.DB, model.LOG_DB
 	previousRedis, previousCache, previousConsumeLog := common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled
 	previousStreamingTimeout := constant.StreamingTimeout
@@ -350,6 +350,11 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			mode: channelTestModeImage, endpoint: constant.EndpointTypeGemini, requestPath: "/v1beta/models/gemini-3-pro-image-preview:generateContent",
 			promptPath: "contents.0.parts.0.text", result: geminiImage,
 			resolution: "2K", ratio: "auto",
+		},
+		{
+			name: "configured Gemini 8K generation", model: "gemini-nano-banana-3", channelType: constant.ChannelTypeGemini,
+			mode: channelTestModeImage, endpoint: constant.EndpointTypeGemini, requestPath: "/v1beta/models/gemini-nano-banana-3:generateContent",
+			promptPath: "contents.0.parts.0.text", result: geminiImage, resolution: "8K", ratio: "1:1",
 		},
 		{
 			name: "native xAI image", model: "grok-imagine-image", channelType: constant.ChannelTypeXai,
@@ -451,6 +456,11 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 				Type: scenario.channelType, Models: scenario.model, BaseURL: &upstream.URL, Key: "fixture-credential",
 				TestTime: 700, ResponseTime: 800, Status: common.ChannelStatusEnabled,
 			}
+			if scenario.resolution == "8K" {
+				channel.SetSetting(dto.ChannelSettings{ImageExtendedResolutions: map[string]dto.ImageExtendedResolution{
+					scenario.model: {TextToImage: []string{"8K"}},
+				}})
+			}
 			if scenario.model == "custom-model-alias" {
 				channel.ModelMapping = lo.ToPtr(`{"custom-model-alias":"alias-hop","alias-hop":"gpt-image-2.5-flare"}`)
 				if scenario.resolution == "2K" {
@@ -533,7 +543,13 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			router.ServeHTTP(rejected, invalid)
 			assert.Equal(t, http.StatusBadRequest, rejected.Code)
 			if scenario.mode == channelTestModeImage {
-				for _, invalidSpec := range []string{`"resolution":"8K"`, `"aspect_ratio":"9:0"`} {
+				invalidSpecs := []string{`"resolution":"8K"`, `"aspect_ratio":"9:0"`}
+				if scenario.resolution == "8K" {
+					assert.JSONEq(t, `["1K","2K","4K","8K"]`, gjson.GetBytes(options.Body.Bytes(), "data.models.0.image_resolutions").Raw)
+					assert.JSONEq(t, `["1K","2K","4K"]`, gjson.GetBytes(options.Body.Bytes(), "data.models.0.image_edit_resolutions").Raw)
+					invalidSpecs[0] = `"resolution":"8K","image_urls":["` + firstReference + `"]`
+				}
+				for _, invalidSpec := range invalidSpecs {
 					invalid := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"`+scenario.model+`","mode":"image",`+invalidSpec+`}`))
 					invalid.Header.Set("Content-Type", "application/json")
 					rejected := httptest.NewRecorder()

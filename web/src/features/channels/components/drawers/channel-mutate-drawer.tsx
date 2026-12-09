@@ -295,6 +295,7 @@ const SENSITIVE_FORM_FIELDS = [
   'image_reference_timeout_retry_same_channel',
   'tianyue_media_compatibility',
   'image_resolution_model_mapping',
+  'image_extended_resolutions',
   'tabtab_image_model_profiles',
   'video_resolution_model_mapping',
   'image_max_reference_bytes',
@@ -1997,6 +1998,30 @@ export function ChannelMutateDrawer({
           form={form}
           models={currentModelsArray}
           disabled={sensitiveLocked || isSubmitting}
+        />
+        <FormField
+          control={form.control}
+          name='image_extended_resolutions'
+          render={({ field }) => (
+            <FormItem className='sm:col-span-2'>
+              <FormLabel>{t('Additional image resolutions')}</FormLabel>
+              <FormControl>
+                <Textarea
+                  {...field}
+                  value={field.value ?? ''}
+                  disabled={sensitiveLocked || isSubmitting}
+                  rows={4}
+                  placeholder='{"gemini-nano-banana-3":{"text_to_image":["8K"]}}'
+                />
+              </FormControl>
+              <FormDescription>
+                {t(
+                  'Configure additional tiers for each final upstream model and image operation.'
+                )}
+              </FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
         />
         {currentType === CHANNEL_TYPE_TABTAB && (
           <FormField

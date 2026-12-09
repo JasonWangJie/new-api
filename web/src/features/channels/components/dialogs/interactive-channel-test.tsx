@@ -55,10 +55,7 @@ type InteractiveChannelTestProps = {
 }
 
 const MAX_PROMPT_LENGTH = 4096
-const IMAGE_TEST_RESOLUTIONS = ['1K', '2K', '4K'].map((value) => ({
-  value,
-  label: value,
-}))
+const IMAGE_TEST_RESOLUTIONS = ['1K', '2K', '4K']
 
 function interactiveTestMessage(
   t: TFunction,
@@ -178,16 +175,6 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
 
   const chatEndpoints = model.chat_endpoint_types ?? []
   const imageEndpoints = model.image_endpoint_types ?? []
-  const imageResolutions = model.image_resolutions?.length
-    ? IMAGE_TEST_RESOLUTIONS.filter((option) =>
-        model.image_resolutions?.includes(option.value)
-      )
-    : IMAGE_TEST_RESOLUTIONS
-  const resolution =
-    imageResolutions.find((option) => option.value === resolutionChoice)
-      ?.value ??
-    imageResolutions[0]?.value ??
-    '1K'
   const modeOptions: { value: InteractiveChannelTestMode; label: string }[] = []
   if (chatEndpoints.length) {
     modeOptions.push({ value: 'chat', label: t('Chat') })
@@ -224,6 +211,17 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
           .map((url) => url.trim())
           .filter(Boolean)
       : []
+  const resolutionValues =
+    (imageUrls.length ? model.image_edit_resolutions : undefined) ??
+    model.image_resolutions ??
+    IMAGE_TEST_RESOLUTIONS
+  const imageResolutions = resolutionValues.map((value) => ({
+    value,
+    label: value,
+  }))
+  const resolution = resolutionValues.includes(resolutionChoice)
+    ? resolutionChoice
+    : (resolutionValues[0] ?? '')
   const submittedPrompt = test.variables?.input.prompt
   const submittedImageUrls = test.variables?.input.image_urls ?? []
   const submittedResolution = test.variables?.input.resolution
@@ -400,7 +398,12 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
         <div className='flex justify-end'>
           <Button
             type='submit'
-            disabled={test.isPending || !prompt.trim() || promptTooLong}
+            disabled={
+              test.isPending ||
+              !prompt.trim() ||
+              promptTooLong ||
+              (mode === 'image' && !resolution)
+            }
           >
             {retry ? (
               <RotateCw data-icon='inline-start' />

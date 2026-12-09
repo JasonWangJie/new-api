@@ -17,7 +17,7 @@ func StoredResultFileContent(c *gin.Context) {
 	filename := c.Param("filename")
 	ctx, now := c.Request.Context(), time.Now().Unix()
 	if strings.HasPrefix(filename, "img_") {
-		object, _, err := service.ReadImageResultFile(ctx, filename, now)
+		object, owner, err := service.ReadImageResultFile(ctx, filename, now)
 		if err != nil {
 			c.Status(http.StatusNotFound)
 			return
@@ -38,7 +38,7 @@ func StoredResultFileContent(c *gin.Context) {
 			return
 		}
 		c.Header("Content-Disposition", `inline; filename="`+filename+`"`)
-		serveImageObject(c, object, true)
+		serveImageObject(c, object, true, owner.RequestedResolution)
 		return
 	}
 	object, job, err := service.ReadMediaResultFile(ctx, filename, now)
