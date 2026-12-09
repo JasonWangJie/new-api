@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"net"
 	"net/http"
@@ -43,13 +45,18 @@ import (
 
 func TestAsyncImageCompletionRecovery(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		crash  bool
-		direct bool
+		name         string
+		crash        bool
+		direct       bool
+		convertPNG   bool
+		outputFormat string
+		wantJPEG     bool
 	}{
 		{name: "billing_query_failure"},
 		{name: "worker_crash_after_receipt", crash: true},
-		{name: "sync_url_worker_crash_after_receipt", crash: true, direct: true},
+		{name: "sync_url_worker_crash_after_receipt", crash: true, direct: true, convertPNG: true},
+		{name: "smaller_JPEG_after_receipt_recovery", crash: true, convertPNG: true, wantJPEG: true},
+		{name: "explicit_PNG_after_receipt_recovery", crash: true, convertPNG: true, outputFormat: "png"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			previousDB, previousLogs, previousRedis := model.DB, model.LOG_DB, common.RDB
@@ -108,6 +115,23 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			cfg := service.DefaultImageRuntimeConfig()
 			cfg.AsyncEnabled, cfg.RetryJitter = true, 0
 			require.NoError(t, service.SaveImageRuntimeConfig(t.Context(), cfg))
+			if tc.convertPNG {
+				saved, err := service.GetImageRuntimeConfig(t.Context())
+				require.NoError(t, err)
+				assert.False(t, saved.ConvertAsyncPNGToJPEG)
+				saved.ConvertAsyncPNGToJPEG = true
+				options := gin.New()
+				options.PUT("/api/option/images/runtime", controller.UpdateImageRuntime)
+				update, err := common.Marshal(saved)
+				require.NoError(t, err)
+				updateRequest := httptest.NewRequest(http.MethodPut, "/api/option/images/runtime", bytes.NewReader(update))
+				updateResponse := httptest.NewRecorder()
+				options.ServeHTTP(updateResponse, updateRequest)
+				require.Equal(t, http.StatusOK, updateResponse.Code, updateResponse.Body.String())
+				cfg, err = service.GetImageRuntimeConfig(t.Context())
+				require.NoError(t, err)
+				require.True(t, cfg.ConvertAsyncPNGToJPEG)
+			}
 			_, err = service.SaveImageStorageProfile(t.Context(), model.ImageStorageProfile{Class: "temporary", Backend: "local", Provider: "local", Root: t.TempDir(), Active: true}, nil)
 			require.NoError(t, err)
 			user := model.User{Username: "completion-user", Group: "default", Status: common.UserStatusEnabled, Quota: 100000}
@@ -115,7 +139,10 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			token := model.Token{UserId: user.Id, Key: "completion-token", Group: "default", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100000}
 			require.NoError(t, model.DB.Create(&token).Error)
 			var bitmap bytes.Buffer
-			require.NoError(t, png.Encode(&bitmap, image.NewRGBA(image.Rect(0, 0, 2, 3))))
+			pixels := image.NewRGBA(image.Rect(0, 0, 32, 24))
+			draw.Draw(pixels, pixels.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+			encoder := png.Encoder{CompressionLevel: png.NoCompression}
+			require.NoError(t, encoder.Encode(&bitmap, pixels))
 			result := dto.ImageData{B64Json: base64.StdEncoding.EncodeToString(bitmap.Bytes())}
 			const signedURL = "https://8.8.4.4:1/result.png?signature=one%2Btwo"
 			if tc.direct {
@@ -138,6 +165,10 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, model.DB.Create(&model.ImageGroupPolicy{PolicyKey: service.ImageIdentityHash("default", "openai"), Group: "default", Platform: "openai", Enabled: true, AsyncEnabled: true, PoolMode: "resolution", Models: string(catalog)}).Error)
 			request := service.AsyncImageRequest{Platform: "openai", Dialect: "openai", PolicyPlatform: "openai", Model: "image-completion-model", Prompt: "private completion prompt", Kind: "text_to_image", Count: 1, Native: map[string]common.RawMessage{"model": common.RawMessage(`"image-completion-model"`), "prompt": common.RawMessage(`"private completion prompt"`), "n": common.RawMessage(`1`)}}
+			if tc.outputFormat != "" {
+				request.Native["output_format"], err = common.Marshal(tc.outputFormat)
+				require.NoError(t, err)
+			}
 			frozen, err := relay.FreezeAsyncImageBilling(t.Context(), token, request, "default", &channel)
 			require.NoError(t, err)
 			request.Billing = &frozen
@@ -238,7 +269,29 @@ func TestAsyncImageCompletionRecovery(t *testing.T) {
 				require.Len(t, data, 1)
 				result, ok := data[0].(map[string]any)
 				require.True(t, ok)
-				assert.Contains(t, result["url"], "/v1/media/files/")
+				link, ok := result["url"].(string)
+				require.True(t, ok)
+				fileURL, err := url.Parse(link)
+				require.NoError(t, err)
+				require.Contains(t, fileURL.Path, "/v1/media/files/")
+				files := gin.New()
+				SetAsyncImagePublicRouter(files)
+				file := httptest.NewRecorder()
+				files.ServeHTTP(file, httptest.NewRequest(http.MethodGet, fileURL.Path, nil))
+				require.Equal(t, http.StatusOK, file.Code)
+				if tc.wantJPEG {
+					assert.True(t, strings.HasSuffix(fileURL.Path, ".jpg"), link)
+					assert.Equal(t, "image/jpeg", file.Header().Get("Content-Type"))
+					decoded, format, err := image.Decode(bytes.NewReader(file.Body.Bytes()))
+					require.NoError(t, err)
+					assert.Equal(t, "jpeg", format)
+					assert.Equal(t, pixels.Bounds(), decoded.Bounds())
+					assert.Less(t, file.Body.Len(), bitmap.Len())
+				} else {
+					assert.True(t, strings.HasSuffix(fileURL.Path, ".png"), link)
+					assert.Equal(t, "image/png", file.Header().Get("Content-Type"))
+					assert.Equal(t, bitmap.Bytes(), file.Body.Bytes())
+				}
 			}
 		})
 	}

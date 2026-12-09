@@ -225,6 +225,9 @@ export function asyncImageGuide(
           'Add the options below to either image scenario only when the selected model supports them. PNG, WebP and JPEG support also depends on the model. n counts output images, not GIF frames.'
         ),
         t(
+          'Depending on site settings, saved opaque still PNG results without a fixed output format may use a smaller JPEG at quality 90. Explicit output formats, model-defined formats, upscale results and direct upstream links follow their original format rules.'
+        ),
+        t(
           'Frame controls require output_format=gif. Invalid types, out-of-range values or frame controls with another format return HTTP 400. JSON requires integers, not quoted numbers or null.'
         ),
         t(

@@ -22,6 +22,7 @@ type ImageRuntimeConfig struct {
 	Revision                       int64  `json:"revision"`
 	AsyncEnabled                   bool   `json:"async_enabled"`
 	AutoArchive                    bool   `json:"auto_archive_to_library"`
+	ConvertAsyncPNGToJPEG          bool   `json:"convert_async_png_to_jpeg"`
 	Workers                        int    `json:"worker_concurrency"`
 	WorkerLease                    int    `json:"worker_lease_seconds"`
 	RecoveryInterval               int    `json:"recovery_interval_seconds"`

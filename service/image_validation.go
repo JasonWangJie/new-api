@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg"
 	_ "image/png"
 	"io"
 	"mime"
@@ -33,8 +32,10 @@ type ImageBytes struct {
 	Width       int
 	Height      int
 	SourceURL   string
+	transcoded  bool
 }
 
+const pngSignature = "\x89PNG\r\n\x1a\n"
 const maxNormalizedImageTrailingBytes = 4 << 10
 
 type imageValidationError struct{ message string }
@@ -74,6 +75,10 @@ func ImageReferenceDownloadFailure(err error) (string, bool) {
 }
 
 func ValidateImageBytes(data []byte, declared string, maxBytes, maxPixels int64) (ImageBytes, error) {
+	return validateRasterImageBytes(data, declared, maxBytes, maxPixels, false)
+}
+
+func validateRasterImageBytes(data []byte, declared string, maxBytes, maxPixels int64, convertPNGToJPEG bool) (ImageBytes, error) {
 	if len(data) == 0 {
 		return ImageBytes{}, newImageValidationError("empty image")
 	}
@@ -115,8 +120,17 @@ func ValidateImageBytes(data []byte, declared string, maxBytes, maxPixels int64)
 	if err != nil || decodedFormat != format || decoded.Bounds().Dx() != cfg.Width || decoded.Bounds().Dy() != cfg.Height {
 		return ImageBytes{}, newImageValidationError("image could not be fully decoded")
 	}
-	sum := sha256.Sum256(canonical)
-	return ImageBytes{Data: canonical, ContentType: contentType, Checksum: hex.EncodeToString(sum[:]), Width: cfg.Width, Height: cfg.Height}, nil
+	result := ImageBytes{Data: canonical, ContentType: contentType, Width: cfg.Width, Height: cfg.Height}
+	if convertPNGToJPEG && format == "png" {
+		if jpegData := smallerJPEG(decoded, canonical); jpegData != nil {
+			result.Data = jpegData
+			result.ContentType = "image/jpeg"
+			result.transcoded = true
+		}
+	}
+	sum := sha256.Sum256(result.Data)
+	result.Checksum = hex.EncodeToString(sum[:])
+	return result, nil
 }
 
 // canonicalImageContainer only removes a short suffix after a fully parsed
@@ -135,7 +149,7 @@ func canonicalImageContainer(data []byte, format string) ([]byte, bool) {
 		return data[:int(end)], true
 	}
 	if format == "png" {
-		if len(data) < 20 || string(data[:8]) != "\x89PNG\r\n\x1a\n" {
+		if len(data) < 20 || string(data[:8]) != pngSignature {
 			return nil, false
 		}
 		for offset := 8; offset+12 <= len(data); {
@@ -301,8 +315,14 @@ func DownloadImageReference(ctx context.Context, raw string, cfg ImageRuntimeCon
 // DownloadImageOutput tolerates mislabeled supported formats in upstream results.
 // References remain strict; outputs still require complete image validation.
 func DownloadImageOutput(ctx context.Context, raw string, cfg ImageRuntimeConfig) (ImageBytes, error) {
+	cfg.ConvertAsyncPNGToJPEG = false
+	return DownloadAsyncImageOutput(ctx, raw, cfg)
+}
+
+// DownloadAsyncImageOutput applies the storage format policy before staging.
+func DownloadAsyncImageOutput(ctx context.Context, raw string, cfg ImageRuntimeConfig) (ImageBytes, error) {
 	image, err := downloadImage(ctx, raw, cfg, true)
-	if err == nil && PublicUpstreamAsyncResultURL(raw) {
+	if err == nil && !image.transcoded && PublicUpstreamAsyncResultURL(raw) {
 		image.SourceURL = raw
 	}
 	return image, err
@@ -319,7 +339,7 @@ func downloadImage(ctx context.Context, raw string, cfg ImageRuntimeConfig, outp
 			return ImageBytes{}, newImageValidationError("invalid base64 image")
 		}
 		if output {
-			return validateImageOutputBytes(data, meta[5:len(meta)-7], cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
+			return validateImageOutputBytes(data, meta[5:len(meta)-7], cfg)
 		}
 		return ValidateImageBytes(data, meta[5:len(meta)-7], cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
 	}
@@ -372,12 +392,12 @@ func downloadImage(ctx context.Context, raw string, cfg ImageRuntimeConfig, outp
 		return ImageBytes{}, &imageReferenceDownloadError{message: "image reference read failed", retryable: ctx.Err() == nil}
 	}
 	if output {
-		return validateImageOutputBytes(data, response.Header.Get("Content-Type"), cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
+		return validateImageOutputBytes(data, response.Header.Get("Content-Type"), cfg)
 	}
 	return ValidateImageBytes(data, response.Header.Get("Content-Type"), cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
 }
 
-func validateImageOutputBytes(data []byte, declared string, maxBytes, maxPixels int64) (ImageBytes, error) {
+func validateImageOutputBytes(data []byte, declared string, cfg ImageRuntimeConfig) (ImageBytes, error) {
 	mediaType, _, err := mime.ParseMediaType(declared)
 	if err == nil {
 		switch strings.ToLower(mediaType) {
@@ -387,7 +407,7 @@ func validateImageOutputBytes(data []byte, declared string, maxBytes, maxPixels 
 			declared = ""
 		}
 	}
-	image, err := validateStoredImageBytes(data, declared, maxBytes, maxPixels)
+	image, err := prepareImageResultBytes(data, declared, cfg.DownloadMaxBytes, cfg.DownloadMaxPixels, cfg.ConvertAsyncPNGToJPEG)
 	if err != nil {
 		return ImageBytes{}, err
 	}
@@ -398,6 +418,10 @@ func validateImageOutputBytes(data []byte, declared string, maxBytes, maxPixels 
 // Stored outputs include animated GIF and passive SVG; reference inputs retain
 // their narrower raster contract in ValidateImageBytes.
 func validateStoredImageBytes(data []byte, declared string, maxBytes, maxPixels int64) (ImageBytes, error) {
+	return prepareImageResultBytes(data, declared, maxBytes, maxPixels, false)
+}
+
+func prepareImageResultBytes(data []byte, declared string, maxBytes, maxPixels int64, convertPNGToJPEG bool) (ImageBytes, error) {
 	if len(data) == 0 || maxBytes <= 0 || int64(len(data)) > maxBytes {
 		return ImageBytes{}, newImageValidationError("empty image or image byte limit exceeded")
 	}
@@ -409,7 +433,7 @@ func validateStoredImageBytes(data []byte, declared string, maxBytes, maxPixels 
 	case bytes.HasPrefix(bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})), []byte("<")):
 		output, err = validateSVGOutput(data, maxPixels)
 	default:
-		return ValidateImageBytes(data, declared, maxBytes, maxPixels)
+		return validateRasterImageBytes(data, declared, maxBytes, maxPixels, convertPNGToJPEG)
 	}
 	if err != nil {
 		return ImageBytes{}, err
@@ -442,7 +466,8 @@ func DownloadUpstreamAsyncImages(ctx context.Context, urls []string, profile *dt
 		if err != nil {
 			return nil, err
 		}
-		if credentialless && PublicUpstreamAsyncResultURL(raw) {
+		// A transcoded result must be uploaded as a file to external hosting.
+		if credentialless && !image.transcoded && PublicUpstreamAsyncResultURL(raw) {
 			image.SourceURL = raw
 		}
 		images = append(images, image)
@@ -455,7 +480,7 @@ var ErrHuahuoImageResultURLExpired = errors.New("Huahuo image delivery URL may h
 
 func DownloadHuahuoImageResult(ctx context.Context, raw string, cfg ImageRuntimeConfig) (ImageBytes, error) {
 	image, err := downloadPublicUpstreamAsyncImage(ctx, raw, cfg, true)
-	if err == nil && PublicUpstreamAsyncResultURL(raw) {
+	if err == nil && !image.transcoded && PublicUpstreamAsyncResultURL(raw) {
 		image.SourceURL = raw
 	}
 	return image, err
@@ -588,7 +613,7 @@ func readUpstreamAsyncImageResponse(response *http.Response, cfg ImageRuntimeCon
 	if err != nil {
 		return ImageBytes{}, ErrUpstreamAsyncImageTransport
 	}
-	return validateImageOutputBytes(data, response.Header.Get("Content-Type"), cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
+	return validateImageOutputBytes(data, response.Header.Get("Content-Type"), cfg)
 }
 
 func validatePublicUpstreamAsyncImageURL(raw string) (*url.URL, error) {

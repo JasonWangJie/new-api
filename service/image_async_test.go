@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/gif"
@@ -6043,6 +6045,60 @@ func TestAsyncImageValidationContainerMIMEAndPublicAddress(t *testing.T) {
 	assert.Equal(t, valid.Checksum, decoded.Checksum)
 }
 
+func TestAsyncImagePNGConversionPreservesTransparencyAnimationAndCompactPNGs(t *testing.T) {
+	opaque := image.NewGray(image.Rect(0, 0, 32, 24))
+	var still bytes.Buffer
+	uncompressed := png.Encoder{CompressionLevel: png.NoCompression}
+	require.NoError(t, uncompressed.Encode(&still, opaque))
+
+	// One-frame APNG with its default image as the animation's first frame.
+	var animation bytes.Buffer
+	const endOfIHDR = 33
+	animation.Write(still.Bytes()[:endOfIHDR])
+	for _, chunk := range [][]byte{
+		binary.BigEndian.AppendUint32([]byte("acTL"), 1),
+		binary.BigEndian.AppendUint32([]byte("fcTL"), 0),
+	} {
+		if string(chunk[:4]) == "acTL" {
+			chunk = binary.BigEndian.AppendUint32(chunk, 0)
+		} else {
+			for _, value := range []uint32{32, 24, 0, 0} {
+				chunk = binary.BigEndian.AppendUint32(chunk, value)
+			}
+			chunk = append(chunk, 0, 1, 0, 10, 0, 0)
+		}
+		require.NoError(t, binary.Write(&animation, binary.BigEndian, uint32(len(chunk)-4)))
+		animation.Write(chunk)
+		require.NoError(t, binary.Write(&animation, binary.BigEndian, crc32.ChecksumIEEE(chunk)))
+	}
+	animation.Write(still.Bytes()[endOfIHDR:])
+
+	var transparent, compact bytes.Buffer
+	require.NoError(t, uncompressed.Encode(&transparent, image.NewNRGBA(opaque.Bounds())))
+	require.NoError(t, png.Encode(&compact, opaque))
+	cfg := DefaultImageRuntimeConfig()
+	cfg.ConvertAsyncPNGToJPEG = true
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"transparent PNG", transparent.Bytes()},
+		{"animated PNG", animation.Bytes()},
+		{"smaller original PNG", compact.Bytes()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"image/png"}},
+				Body: io.NopCloser(bytes.NewReader(tc.data)), ContentLength: int64(len(tc.data)),
+			}
+			result, err := readUpstreamAsyncImageResponse(response, cfg)
+			require.NoError(t, err)
+			assert.Equal(t, "image/png", result.ContentType)
+			assert.Equal(t, tc.data, result.Data)
+		})
+	}
+}
+
 func TestAsyncImageOutputMIMECompatibility(t *testing.T) {
 	pngImage := asyncImageBytesFixture(t)
 	var jpegData bytes.Buffer
@@ -6055,6 +6111,7 @@ func TestAsyncImageOutputMIMECompatibility(t *testing.T) {
 	require.NoError(t, err)
 	cfg := DefaultImageRuntimeConfig()
 	cfg.DownloadMaxBytes, cfg.DownloadMaxPixels = 1<<20, 100
+	cfg.ConvertAsyncPNGToJPEG = true
 	task := model.AsyncImageTask{TaskId: "asyncimg_mime_compatibility", CreatedAt: 1793607929}
 	for _, tc := range []struct {
 		name, declared, extension string
@@ -6067,7 +6124,7 @@ func TestAsyncImageOutputMIMECompatibility(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := "data:" + tc.declared + ";base64," + base64.StdEncoding.EncodeToString(tc.image.Data)
-			output, err := DownloadImageOutput(t.Context(), raw, cfg)
+			output, err := DownloadAsyncImageOutput(t.Context(), raw, cfg)
 			require.NoError(t, err)
 			assert.Equal(t, tc.image, output, "output MIME, dimensions, bytes and checksum must describe the decoded image")
 			assert.Equal(t, tc.extension, filepath.Ext(ImageResultObjectKey(task, 0, output.ContentType)))
@@ -6111,7 +6168,7 @@ func TestAsyncImageOutputMIMECompatibility(t *testing.T) {
 				limited.DownloadMaxPixels = tc.maxPixels
 			}
 			raw := "data:" + tc.declared + ";base64," + base64.StdEncoding.EncodeToString(tc.data)
-			output, err := DownloadImageOutput(t.Context(), raw, limited)
+			output, err := DownloadAsyncImageOutput(t.Context(), raw, limited)
 			require.Error(t, err)
 			assert.True(t, IsImageValidationError(err))
 			assert.Empty(t, output.Data)
@@ -6254,11 +6311,13 @@ func TestAsyncImageGIFAndSVGOutputs(t *testing.T) {
 			require.Error(t, err, "reference input format policy stays unchanged")
 			_, err = validateStoredImageBytes(tc.data, "image/jpeg", cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
 			require.ErrorContains(t, err, "MIME")
-			_, err = validateImageOutputBytes(tc.data, tc.mime, int64(len(tc.data)-1), 100)
+			shortLimit := cfg
+			shortLimit.DownloadMaxBytes = int64(len(tc.data) - 1)
+			_, err = validateImageOutputBytes(tc.data, tc.mime, shortLimit)
 			require.Error(t, err)
 		})
 	}
-	output, err := validateImageOutputBytes(append(bytes.Clone(gifData), []byte("tail")...), "image/gif", 1<<20, 100)
+	output, err := validateImageOutputBytes(append(bytes.Clone(gifData), []byte("tail")...), "image/gif", cfg)
 	require.NoError(t, err)
 	assert.Equal(t, gifData, output.Data)
 	animation, err := gif.DecodeAll(bytes.NewReader(output.Data))
@@ -6290,7 +6349,7 @@ func TestAsyncImageGIFAndSVGOutputs(t *testing.T) {
 		{"trailing payload", append(bytes.Clone(gifData), bytes.Repeat([]byte{'x'}, maxNormalizedImageTrailingBytes+1)...), 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := validateImageOutputBytes(tc.data, "image/gif", 1<<20, tc.pixels)
+			_, err := validateImageOutputBytes(tc.data, "image/gif", ImageRuntimeConfig{DownloadMaxBytes: 1 << 20, DownloadMaxPixels: tc.pixels})
 			require.Error(t, err)
 			assert.True(t, IsImageValidationError(err))
 		})
@@ -6310,7 +6369,7 @@ func TestAsyncImageGIFAndSVGUploadAndArchive(t *testing.T) {
 			require.NoError(t, model.MigrateImageModels(db))
 			_, err := SaveImageStorageProfile(t.Context(), model.ImageStorageProfile{Class: "durable", Backend: "local", Root: t.TempDir(), Active: true}, nil)
 			require.NoError(t, err)
-			output, err := validateImageOutputBytes(tc.data, tc.mime, cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
+			output, err := validateImageOutputBytes(tc.data, tc.mime, cfg)
 			require.NoError(t, err)
 			task.Status, task.ImageCount = model.ImageTaskUploading, 1
 			require.NoError(t, db.Save(&task).Error)
@@ -6350,7 +6409,7 @@ func TestAsyncImageGIFFrameCompatibility(t *testing.T) {
 		require.NoError(t, gif.Encode(&encoded, image.NewPaletted(image.Rect(0, 0, 3, 2), palette), nil))
 		data := bytes.Clone(encoded.Bytes())
 		copy(data[:6], "GIF87a")
-		output, err := validateImageOutputBytes(data, "IMAGE/GIF; charset=binary", 1<<20, 6)
+		output, err := validateImageOutputBytes(data, "IMAGE/GIF; charset=binary", ImageRuntimeConfig{DownloadMaxBytes: 1 << 20, DownloadMaxPixels: 6})
 		require.NoError(t, err)
 		assert.Equal(t, data, output.Data)
 		assert.Equal(t, "image/gif", output.ContentType)
@@ -6369,7 +6428,8 @@ func TestAsyncImageGIFFrameCompatibility(t *testing.T) {
 			Disposal: []byte{gif.DisposalNone, gif.DisposalPrevious},
 			Config:   image.Config{ColorModel: palette, Width: 4, Height: 3},
 		}))
-		output, err := validateImageOutputBytes(encoded.Bytes(), "image/png", 1<<20, 24)
+		cfg := ImageRuntimeConfig{DownloadMaxBytes: 1 << 20, DownloadMaxPixels: 24}
+		output, err := validateImageOutputBytes(encoded.Bytes(), "image/png", cfg)
 		require.NoError(t, err)
 		assert.Equal(t, encoded.Bytes(), output.Data)
 		decoded, err := gif.DecodeAll(bytes.NewReader(output.Data))
@@ -6385,15 +6445,17 @@ func TestAsyncImageGIFFrameCompatibility(t *testing.T) {
 		frame := bytes.LastIndex(corrupt, []byte{0x2c, 1, 0, 1, 0, 2, 0, 1, 0})
 		require.GreaterOrEqual(t, frame, 0)
 		corrupt[frame+1] = 3 // Second frame now extends beyond the canvas.
-		_, err = validateImageOutputBytes(corrupt, "image/gif", 1<<20, 24)
+		_, err = validateImageOutputBytes(corrupt, "image/gif", cfg)
 		require.ErrorContains(t, err, "frame bounds")
 	})
 	t.Run("maximum frame count and exact aggregate budget", func(t *testing.T) {
 		data := asyncImageGIFFixture(t, 512)
-		output, err := validateImageOutputBytes(data, "image/gif", 1<<20, 512*6)
+		cfg := ImageRuntimeConfig{DownloadMaxBytes: 1 << 20, DownloadMaxPixels: 512 * 6}
+		output, err := validateImageOutputBytes(data, "image/gif", cfg)
 		require.NoError(t, err)
 		assert.Equal(t, data, output.Data)
-		_, err = validateImageOutputBytes(data, "image/gif", 1<<20, 512*6-1)
+		cfg.DownloadMaxPixels--
+		_, err = validateImageOutputBytes(data, "image/gif", cfg)
 		require.ErrorContains(t, err, "pixel limit")
 	})
 }
@@ -6455,7 +6517,7 @@ func TestAsyncImageSVGEmbeddedJPEG(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			document := []byte(svgStart + tc.elements + "</svg>")
-			_, err := validateImageOutputBytes(document, "image/svg+xml", int64(len(document)), tc.pixels)
+			_, err := validateImageOutputBytes(document, "image/svg+xml", ImageRuntimeConfig{DownloadMaxBytes: int64(len(document)), DownloadMaxPixels: tc.pixels})
 			require.Error(t, err)
 			assert.True(t, IsImageValidationError(err))
 		})
@@ -6463,6 +6525,7 @@ func TestAsyncImageSVGEmbeddedJPEG(t *testing.T) {
 }
 
 func TestAsyncImageSVGRejectsActiveAndMalformedContent(t *testing.T) {
+	cfg := ImageRuntimeConfig{DownloadMaxBytes: 1 << 20, DownloadMaxPixels: 100}
 	for _, body := range []string{
 		`<script>alert(1)</script>`,
 		`<rect onload="alert(1)"/>`,
@@ -6488,7 +6551,7 @@ func TestAsyncImageSVGRejectsActiveAndMalformedContent(t *testing.T) {
 		`<g>`,
 	} {
 		t.Run(body, func(t *testing.T) {
-			_, err := validateImageOutputBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2">`+body+`</svg>`), "image/svg+xml", 1<<20, 100)
+			_, err := validateImageOutputBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2">`+body+`</svg>`), "image/svg+xml", cfg)
 			require.Error(t, err)
 			assert.True(t, IsImageValidationError(err))
 		})
@@ -6512,7 +6575,7 @@ func TestAsyncImageSVGRejectsActiveAndMalformedContent(t *testing.T) {
 		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0, ,0,3,2"/>`,
 		`<svg xmlns="http://www.w3.org/2000/svg"/>`,
 	} {
-		_, err := validateImageOutputBytes([]byte(data), "image/svg+xml", 1<<20, 100)
+		_, err := validateImageOutputBytes([]byte(data), "image/svg+xml", cfg)
 		require.Error(t, err, data)
 	}
 	t.Run("repeated references cannot expand exponentially", func(t *testing.T) {
@@ -6522,7 +6585,7 @@ func TestAsyncImageSVGRejectsActiveAndMalformedContent(t *testing.T) {
 			fmt.Fprintf(&document, `<g id="s%d"><use href="#s%d"/><use href="#s%d"/></g>`, i+1, i, i)
 		}
 		document.WriteString(`</defs><use href="#s16"/></svg>`)
-		_, err := validateImageOutputBytes([]byte(document.String()), "image/svg+xml", 1<<20, 100)
+		_, err := validateImageOutputBytes([]byte(document.String()), "image/svg+xml", cfg)
 		require.Error(t, err)
 		assert.True(t, IsImageValidationError(err))
 	})
@@ -6577,7 +6640,8 @@ func TestAsyncImageSVGStaticOutputs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := []byte(tc.document)
-			output, err := validateImageOutputBytes(data, "image/svg+xml", 1<<20, 1000)
+			cfg := ImageRuntimeConfig{DownloadMaxBytes: 1 << 20, DownloadMaxPixels: 1000}
+			output, err := validateImageOutputBytes(data, "image/svg+xml", cfg)
 			require.NoError(t, err)
 			assert.Equal(t, "image/svg+xml", output.ContentType)
 			assert.Equal(t, tc.width, output.Width)
@@ -6586,7 +6650,8 @@ func TestAsyncImageSVGStaticOutputs(t *testing.T) {
 			again, err := validateStoredImageBytes(output.Data, output.ContentType, 1<<20, 1000)
 			require.NoError(t, err)
 			assert.Equal(t, output.Checksum, again.Checksum)
-			_, err = validateImageOutputBytes(data, "image/svg+xml", 1<<20, int64(tc.width*tc.height-1))
+			cfg.DownloadMaxPixels = int64(tc.width*tc.height - 1)
+			_, err = validateImageOutputBytes(data, "image/svg+xml", cfg)
 			require.ErrorContains(t, err, "pixel limit")
 		})
 	}

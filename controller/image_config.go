@@ -238,8 +238,9 @@ func UpdateImageRuntime(c *gin.Context) {
 	defaults := service.DefaultImageRuntimeConfig()
 	input := struct {
 		service.ImageRuntimeConfig
-		Revision     *int64 `json:"revision"`
-		PollInterval *int   `json:"poll_interval_seconds"`
+		Revision              *int64 `json:"revision"`
+		PollInterval          *int   `json:"poll_interval_seconds"`
+		ConvertAsyncPNGToJPEG *bool  `json:"convert_async_png_to_jpeg"`
 	}{ImageRuntimeConfig: service.ImageRuntimeConfig{StorageUploadConcurrency: defaults.StorageUploadConcurrency, FailedRequestRetentionHours: defaults.FailedRequestRetentionHours, AccountCooldownSeconds: defaults.AccountCooldownSeconds, SupplierRetryCapacity: defaults.SupplierRetryCapacity, SupplierRetryWindowSeconds: defaults.SupplierRetryWindowSeconds, TimeoutRetries: defaults.TimeoutRetries, TimeoutRetryBase: defaults.TimeoutRetryBase, TimeoutRetryMax: defaults.TimeoutRetryMax}}
 	if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20), &input); err != nil {
 		imageManagementError(c, 400, err)
@@ -251,15 +252,20 @@ func UpdateImageRuntime(c *gin.Context) {
 	}
 	cfg := input.ImageRuntimeConfig
 	cfg.FailedRequestRetentionHours = defaults.FailedRequestRetentionHours
-	if input.PollInterval == nil {
+	if input.PollInterval == nil || input.ConvertAsyncPNGToJPEG == nil {
 		current, err := service.GetImageRuntimeConfig(c.Request.Context())
 		if err != nil {
 			imageManagementError(c, http.StatusServiceUnavailable, errors.New("Image runtime configuration is unavailable"))
 			return
 		}
 		cfg.PollInterval = current.PollInterval
-	} else {
+		cfg.ConvertAsyncPNGToJPEG = current.ConvertAsyncPNGToJPEG
+	}
+	if input.PollInterval != nil {
 		cfg.PollInterval = *input.PollInterval
+	}
+	if input.ConvertAsyncPNGToJPEG != nil {
+		cfg.ConvertAsyncPNGToJPEG = *input.ConvertAsyncPNGToJPEG
 	}
 	if err := service.SaveImageRuntimeConfig(c.Request.Context(), cfg, *input.Revision); err != nil {
 		status := http.StatusBadRequest

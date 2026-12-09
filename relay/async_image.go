@@ -1069,6 +1069,16 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 	c.Request = c.Request.WithContext(ctx)
 	if request.Kind == service.AsyncImageKindUpscale {
 		cfg.DownloadMaxPixels = service.UpscaleMaxPixels
+		cfg.ConvertAsyncPNGToJPEG = false
+	}
+	if cfg.ConvertAsyncPNGToJPEG {
+		// Preserve any format chosen by the request or required by its protocol.
+		_, hasOutputFormat := request.Native["output_format"]
+		var background string
+		if raw, ok := request.Native["background"]; ok {
+			_ = common.Unmarshal(raw, &background)
+		}
+		cfg.ConvertAsyncPNGToJPEG = !hasOutputFormat && !strings.EqualFold(strings.TrimSpace(background), "transparent")
 	}
 	if request.MixedRouting != nil && completion.UsageFields != nil {
 		if completion.UsageFields["invalid_upstream_usage"] {
@@ -1342,6 +1352,7 @@ func ExtractAsyncImageOutputs(ctx context.Context, body []byte, platform string,
 
 // ExtractSingleImageOutput validates that the provider supplied one complete preview.
 func ExtractSingleImageOutput(ctx context.Context, body []byte, platform string, cfg service.ImageRuntimeConfig) (service.ImageBytes, error) {
+	cfg.ConvertAsyncPNGToJPEG = false
 	images, err := extractImageOutputs(ctx, body, platform, cfg, 1)
 	if err != nil {
 		return service.ImageBytes{}, err
@@ -1424,7 +1435,7 @@ func extractImageOutputs(ctx context.Context, body []byte, platform string, cfg 
 	}
 	images := make([]service.ImageBytes, 0, len(references))
 	for _, reference := range references {
-		image, err := service.DownloadImageOutput(ctx, reference, cfg)
+		image, err := service.DownloadAsyncImageOutput(ctx, reference, cfg)
 		if err != nil {
 			return nil, err
 		}

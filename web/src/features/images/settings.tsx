@@ -211,6 +211,11 @@ const RUNTIME_FIELD_REFERENCES: readonly RuntimeFieldReference[] = [
       "Automatically adds completed asynchronous results to the user's image library.",
   },
   {
+    key: 'convert_async_png_to_jpeg',
+    description:
+      'Save eligible opaque PNG results as JPEG at quality 90 when smaller. Applies to async generation and editing without a fixed output format.',
+  },
+  {
     key: 'worker_concurrency',
     description: 'Number of asynchronous task workers running on this node.',
   },
@@ -562,6 +567,7 @@ export function ImageRuntimeForm({
   const { t } = useTranslation()
   const [values, setValues] = useState<ImageConfiguration['runtime']>(() => ({
     mixed_timeout_retry_enabled: false,
+    convert_async_png_to_jpeg: false,
     ...initial,
     failed_request_retention_hours: FAILED_REQUEST_RETENTION_HOURS,
   }))
@@ -651,6 +657,22 @@ export function ImageRuntimeForm({
             </div>
           ))}
         </div>
+        <SettingsSwitchField
+          controlId='convert_async_png_to_jpeg'
+          checked={values.convert_async_png_to_jpeg === true}
+          onCheckedChange={(checked) => {
+            setValues((previous) => ({
+              ...previous,
+              convert_async_png_to_jpeg: checked,
+            }))
+            setAdvanced('')
+          }}
+          label={t('Convert async PNG results to JPEG')}
+          description={t(
+            'Save eligible opaque PNG results as JPEG at quality 90 when smaller. Applies to async generation and editing without a fixed output format.'
+          )}
+          disabled={busy}
+        />
         <SettingsSwitchField
           controlId='mixed_timeout_retry_enabled'
           checked={values.mixed_timeout_retry_enabled === true}
