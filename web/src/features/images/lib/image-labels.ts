@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { t } from 'i18next'
 
-import type { ImageAdminConfiguration, ImageChannelPool } from '../types'
+import type {
+  ImageAdminConfiguration,
+  ImageChannelPool,
+  ImagePoolMediaType,
+} from '../types'
 
 export function isVideoModelEntry(value: unknown): boolean {
   return (
@@ -64,7 +68,7 @@ export function normalizeMediaModelCatalog(
 export function imagePoolMediaType(
   binding: ImageChannelPool,
   config?: ImageAdminConfiguration
-): 'image' | 'video' | undefined {
+): ImagePoolMediaType | undefined {
   if (binding.media_type) return binding.media_type
   if (binding.platform === 'mixed') return 'image'
   const policy = config?.policies.find(

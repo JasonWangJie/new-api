@@ -12,6 +12,7 @@ import (
 
 var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterRequestPath,
+	dto.FilterChannelID,
 	dto.FilterTaskPluginIdentity,
 	dto.FilterTaskVideoCapability,
 	dto.FilterResponsesWebSocket,
@@ -93,6 +94,8 @@ func candidatePassesKindFilters(ch *Channel, exists bool, modelName string, kind
 
 func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilter) bool {
 	switch filter.Kind {
+	case dto.FilterChannelID:
+		return ch.Id == filter.ChannelID
 	case dto.FilterTaskVideoCapability:
 		if ch.Type != constant.ChannelTypeTaskPlugin || !kitdto.ChannelConfiguredTaskVideoPlugin(ch.GetSetting().TaskPluginKey) || filter.TaskVideoValidator == nil {
 			return true

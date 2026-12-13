@@ -10,6 +10,13 @@ const (
 )
 
 const (
+	DramaSeedAudioModel                = "seed-audio-1.5"
+	DramaSeedAudioGenerationsPath      = "/v1/audio/generations"
+	DramaSeedAudioAction               = "generate_audio"
+	DramaSeedAudioSubmissionContextKey = "drama_seed_audio_submission"
+)
+
+const (
 	TaskActionImageToVideo     = "image_to_video"
 	TaskActionTextToVideo      = "text_to_video"
 	TaskActionFirstTailToVideo = "first_tail_to_video"

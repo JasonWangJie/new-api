@@ -81,8 +81,14 @@ func TestPresetVideoModelsKeepRichContracts(t *testing.T) {
 			require.NoError(t, err)
 			plugin, err := NewRegistry().RegisterFactory(string(source), Options{Key: key})
 			require.NoError(t, err)
+			videoModels := plugin.Meta.Models
+			for _, claim := range plugin.Meta.Protocols {
+				if claim.Name == "openai_video" && len(claim.Models) > 0 {
+					videoModels = claim.Models
+				}
+			}
 			defaults := map[string]kitdto.TaskVideoModelConfig{}
-			for _, name := range plugin.Meta.Models {
+			for _, name := range videoModels {
 				config, found := TaskVideoModelConfigFromMeta(plugin.Meta, name)
 				require.True(t, found)
 				require.NoError(t, config.ValidateForPlugin(key, 3600), name)
@@ -99,7 +105,7 @@ func TestPresetVideoModelsKeepRichContracts(t *testing.T) {
 			configured := WithTaskVideoModels(preserved, map[string]kitdto.TaskVideoModelConfig{"vendor/future": custom})
 			assert.True(t, IsCustomTaskVideoModel(configured, "vendor/future"))
 			assert.False(t, HasPresetTaskVideoModel(configured, "vendor/future"))
-			for _, name := range plugin.Meta.Models {
+			for _, name := range videoModels {
 				alias := "alias-" + name
 				selected := WithTaskVideoModels(configured, map[string]kitdto.TaskVideoModelConfig{alias: defaults[name]})
 				original, _ := plugin.Meta.VideoProfileForModel(name)

@@ -1,5 +1,9 @@
 const RATIOS = ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"];
 const A_RESOLUTIONS = ["480p", "720p", "1080p", "2k", "4k"];
+const AUDIO_MODEL = "seed-audio-1.5";
+const AUDIO_ACTION = "generate_audio";
+const AUDIO_GENERATIONS = "/v1/audio/generations";
+
 const MODELS = {
   "minimax-h3-2k": {
     series: "H3_2K",
@@ -158,17 +162,34 @@ export const meta = {
   key: "drama",
   name: "Drama Video A / E / F / G / H3",
   icon: "text:DR",
-  version: "1.1.13",
+  version: "1.1.14",
   author: { name: "new-api contributors" },
   baseUrl: "https://drama.dafeiyangapi.top",
   website: "https://drama.dafeiyangapi.top/docs/drama",
-  description: { en: "Drama Seedance A, E, F, G and MiniMax H3 video generation", zh: "Drama Seedance A、E、F、G 与 MiniMax H3 视频生成" },
-  models: Object.keys(MODELS),
+  description: {
+    en: "Drama Seedance and MiniMax H3 video generation and Seed Audio generation",
+    zh: "Drama Seedance 与 MiniMax H3 视频生成及 Seed Audio 音频生成",
+  },
+  models: [...Object.keys(MODELS), AUDIO_MODEL],
   fetchMode: "per_task",
-  protocols: ["openai_video"],
+  protocols: [{ name: "openai_video", models: Object.keys(MODELS) }],
+  routes: [
+    { method: "POST", path: AUDIO_GENERATIONS, type: "submit", models: [AUDIO_MODEL], decode: "decodeAudio", render: "renderAudio" },
+    { method: "GET", path: AUDIO_GENERATIONS + "/:task_id", type: "query", render: "renderAudio" },
+  ],
   usageSchema: VIDEO_USAGE_SCHEMA,
   usageExamples: [{ label: "720p · 5s", facts: { seconds: 5, tokens: 108000, resolution: "720p", video_input: "none" } }],
-  usageProfiles: Object.entries(MODELS).map(([model, config]) => {
+  usageProfiles: [{
+    models: [AUDIO_MODEL],
+    schema: {
+      requests: {
+        type: "number",
+        unit: "count",
+        unitLabel: { en: "request", zh: "次" },
+        description: { en: "Audio generation unit price", zh: "音频生成单价" },
+      },
+    },
+  }, ...Object.entries(MODELS).map(([model, config]) => {
     // Pricing includes the four standard rows and any provider-specific values.
     // Actual generation limits remain in config.resolutions and videoProfiles.
     const resolution = { ...RESOLUTION_SCHEMA, enum: [...new Set(["480p", "720p", "1080p", "4k", ...config.resolutions])] };
@@ -195,7 +216,7 @@ export const meta = {
       profile.examples = [{ label: sampleResolution + " · 5s", facts: { seconds: 5, tokens: 108000, resolution: sampleResolution, video_input: "none" } }];
     }
     return profile;
-  }),
+  })],
   videoProfiles: Object.keys(MODELS).map((model) => videoProfile(model, MODELS[model])),
 };
 
@@ -582,8 +603,52 @@ function normalizeRequest(request, model, operation) {
   return { body, action, references };
 }
 
+function audioMediaURL(value) {
+  return typeof value === "string" && /^https?:\/\/(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::[0-9]+)?(?:[/?#][^\s\\\x00-\x1f\x7f]*)?$/i.test(value);
+}
+
+function normalizeAudioRequest(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("JSON object required");
+  if (body.model !== AUDIO_MODEL) throw new Error("model must be " + AUDIO_MODEL);
+  if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new Error("prompt is required");
+  const limits = { images: 1, videos: 1, audios: 6 };
+  for (const name of Object.keys(body)) {
+    if (name !== "model" && name !== "prompt" && !Object.hasOwn(limits, name)) throw new Error(name + " is not supported for Seed Audio");
+  }
+  const request = { model: AUDIO_MODEL, prompt: body.prompt };
+  let count = 0;
+  for (const [name, limit] of Object.entries(limits)) {
+    if (!Object.hasOwn(body, name)) continue;
+    const values = body[name];
+    if (!Array.isArray(values) || values.length > limit) throw new Error(name + " must be an array with at most " + limit + " URLs");
+    if (!values.every(audioMediaURL)) throw new Error(name + " must contain downloadable HTTP(S) URLs");
+    count += values.length;
+    if (values.length) request[name] = values;
+  }
+  if (request.images && (request.videos || request.audios)) throw new Error("An image cannot be combined with video or audio references");
+  const referenced = new Set();
+  for (const match of body.prompt.matchAll(/@([0-9]+)/g)) {
+    const index = Number(match[1]);
+    if (index < 1 || index > count || String(index) !== match[1]) throw new Error("prompt references an invalid media number: " + match[0]);
+    referenced.add(index);
+  }
+  if (referenced.size !== count) throw new Error("prompt must reference every media URL as @1, @2, and so on");
+  return request;
+}
+
 export function buildSubmitRequest(ctx) {
   const model = ctx.upstreamModel || ctx.model;
+  if (model === AUDIO_MODEL || ctx.action === AUDIO_ACTION) {
+    const key = ctx.requestHeaders?.["Idempotency-Key"];
+    if (model !== AUDIO_MODEL || !key || key !== ctx.publicTaskId) throw new Error("Seed Audio requires the idempotent audio generations endpoint");
+    return {
+      method: "POST",
+      url: ctx.baseUrl + AUDIO_GENERATIONS,
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + ctx.apiKey, "Idempotency-Key": key },
+      body: normalizeAudioRequest(ctx.requestBody),
+      action: AUDIO_ACTION,
+    };
+  }
   const prepared = normalizeRequest(ctx.requestBody, model, ctx.action);
   const config = modelConfig(model);
   const resolution = prepared.body.resolution;
@@ -614,6 +679,7 @@ export function extractUsage(ctx) {
   // Legacy ratio pricing must not multiply a per-request price by token estimates.
   if (ctx.usagePurpose === "billing_ratios") return null;
   const model = ctx.upstreamModel || ctx.model;
+  if (model === AUDIO_MODEL) return { requests: 1 };
   const config = modelConfig(model);
   const prepared = normalizeRequest(ctx.requestBody, model, ctx.action);
   const resolution = prepared.body.resolution;
@@ -634,12 +700,24 @@ export function extractUsage(ctx) {
 
 export function parseSubmitResponse(ctx, response) {
   const body = response.body;
+  if ((ctx.upstreamModel || ctx.model) === AUDIO_MODEL) {
+    if (!(response.statusCode >= 200 && response.statusCode < 300)) throw new Error("Upstream rejected the audio submission");
+    if (typeof body?.id !== "string" || !body.id.trim()) throw new Error("Upstream audio task id is missing");
+    return { taskId: body.id, taskData: body };
+  }
   const taskId = body && (body.id || body.task_id);
   if (typeof taskId !== "string" || !taskId.trim()) throw new Error("Upstream video task id is missing");
   return { taskId, taskData: body, state: extractUsage(ctx) };
 }
 
 export function buildQueryRequest(ctx) {
+  if ((ctx.upstreamModel || ctx.model) === AUDIO_MODEL) {
+    return {
+      method: "GET",
+      url: ctx.baseUrl + AUDIO_GENERATIONS + "/" + encodeURIComponent(ctx.taskId),
+      headers: { Authorization: "Bearer " + ctx.apiKey },
+    };
+  }
   const config = modelConfig(ctx.upstreamModel || ctx.model);
   return {
     method: "GET",
@@ -686,6 +764,20 @@ function completionUsage(ctx, body) {
 }
 
 export function parseTaskResult(ctx, body) {
+  if ((ctx.upstreamModel || ctx.model) === AUDIO_MODEL) {
+    switch (body?.status) {
+      case "queued": return { status: "QUEUED" };
+      case "processing": return { status: "IN_PROGRESS" };
+      case "completed":
+        if (audioMediaURL(body.url)) return { status: "SUCCESS", url: body.url };
+        return { status: "UNKNOWN", reason: "Upstream audio result URL is missing or invalid" };
+      case "failed": {
+        const reason = typeof body.error === "string" ? body.error : body.error?.message;
+        return { status: "FAILURE", reason: typeof reason === "string" && reason.trim() ? reason.trim() : "Audio generation failed" };
+      }
+      default: return { status: "UNKNOWN", reason: "Unrecognized upstream audio status" };
+    }
+  }
   if (!body || typeof body !== "object" || Array.isArray(body)) return { status: "UNKNOWN", reason: "Unrecognized upstream video response" };
   const statuses = { queued: "QUEUED", in_progress: "IN_PROGRESS", completed: "SUCCESS", failed: "FAILURE" };
   let status = typeof body.status === "string" && Object.hasOwn(statuses, body.status) ? statuses[body.status] : undefined;
@@ -718,17 +810,25 @@ export function parseTaskResult(ctx, body) {
 
 export function extractUsageOnComplete(ctx, _result, body) {
   if (!body || body.status !== "completed") return {};
+  if ((ctx.upstreamModel || ctx.model) === AUDIO_MODEL) return { requests: 1 };
   return completionUsage(ctx, body) || {};
 }
 
 export function listArtifacts(task) {
   if (task.status !== "SUCCESS") return [];
+  if (task.action === AUDIO_ACTION) {
+    return audioMediaURL(task.data?.url) ? [{ key: "result", type: "file" }] : [];
+  }
   const artifacts = [{ key: "video", type: "video" }];
   if (task.data && typeof task.data.last_frame_url === "string" && task.data.last_frame_url) artifacts.push({ key: "last_frame", type: "image" });
   return artifacts;
 }
 
 export function buildContentRequest(ctx) {
+  if (ctx.action === AUDIO_ACTION) {
+    if (ctx.artifactKey !== "result" || !audioMediaURL(ctx.data?.url)) throw new Error("artifact_not_found");
+    return { method: ctx.clientRequest.method, url: ctx.data.url, credentialless: true };
+  }
   if (ctx.artifactKey === "last_frame" && ctx.data && typeof ctx.data.last_frame_url === "string" && ctx.data.last_frame_url)
     return { method: ctx.clientRequest.method, url: ctx.data.last_frame_url, credentialless: true };
   if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
@@ -748,6 +848,19 @@ export function buildContentRequest(ctx) {
     headers: { Authorization: "Bearer " + ctx.apiKey },
   };
 }
+
+export const native = {
+  decodeAudio(ctx) {
+    return { kind: "submit", model: AUDIO_MODEL, action: AUDIO_ACTION, requestBody: normalizeAudioRequest(ctx.body?.value) };
+  },
+  renderAudio(_ctx, task) {
+    const status = { SUCCESS: "completed", FAILURE: "failed", IN_PROGRESS: "processing" }[task.status] || "queued";
+    const result = { id: task.task_id, model: AUDIO_MODEL, status, created_at: task.created_at, updated_at: task.updated_at };
+    if (status === "completed" && audioMediaURL(task.data?.url)) result.url = task.data.url;
+    if (status === "failed") result.error = { message: task.fail_reason || "Audio generation failed" };
+    return result;
+  },
+};
 
 export const protocols = {
   openai_video: {

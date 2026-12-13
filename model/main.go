@@ -361,6 +361,7 @@ func migrateDB() error {
 		&QuotaData{},
 		&Task{},
 		&TaskPlugin{},
+		&TaskPluginSubmission{},
 		&Model{},
 		&Vendor{},
 		&PrefillGroup{},

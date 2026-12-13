@@ -351,6 +351,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 		exprStr, exists := billing_setting.ResolveTaskBillingExpr(pluginKey, modelName, info.UpstreamModelName)
 		useTiered := exists || billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr
+		seedAudio := pluginKey == "drama" && modelName == constant.DramaSeedAudioModel
 		configuredVideoPricing := platform == constant.TaskPlatformHuahuoVideo || platform == "wolong" ||
 			kitdto.PresetTaskVideoPlugin(string(platform)) && jsplugin.IsCustomTaskVideoModel(pinnedPlugin.Plugin, info.UpstreamModelName)
 		if configuredVideoPricing && pinnedPlugin.Plugin != nil {
@@ -368,7 +369,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 				return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s has no usage expression or meter", modelName), "model_price_error", http.StatusBadRequest)
 			}
 			sharedModel := pinnedPlugin.Generation.SharedModel(modelName) || pinnedPlugin.Generation.SharedModel(info.UpstreamModelName)
-			if (sharedModel || configuredVideoPricing) && pinnedPlugin.Plugin != nil {
+			if (sharedModel || configuredVideoPricing || seedAudio) && pinnedPlugin.Plugin != nil {
 				schema, _ := pinnedPlugin.Plugin.Meta.UsageForModel(info.UpstreamModelName)
 				if !billing_setting.TaskExprCompatible(exprStr, schema) {
 					return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey), "model_price_error", http.StatusBadRequest)
@@ -420,6 +421,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			}
 			if configuredVideoPricing && !priceData.UsePrice {
 				return nil, service.TaskErrorWrapperLocal(fmt.Errorf("%s per-request video pricing requires a configured price", platform), "model_price_error", http.StatusBadRequest)
+			}
+			if seedAudio && !priceData.UsePrice {
+				return nil, service.TaskErrorWrapperLocal(errors.New("Seed Audio requires a configured per-request price"), "model_price_error", http.StatusBadRequest)
 			}
 		}
 		info.PriceData = priceData
@@ -597,6 +601,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		resp, err = channel.DoRequest(c, submitRequest, info)
 		info.IsStream = wasStream
 	} else {
+		if value, _ := c.Get(constant.DramaSeedAudioSubmissionContextKey); value != nil {
+			submission, ok := value.(model.TaskPluginSubmission)
+			targetHash := service.ImageIdentityHash(info.ChannelBaseUrl, info.ApiKey)
+			if !ok || info.ChannelId <= 0 || submission.BindTarget(c.Request.Context(), info.ChannelId, targetHash) != nil {
+				return nil, service.TaskErrorWrapperLocal(errors.New("the upstream audio account is unavailable"), "audio_account_unavailable", http.StatusServiceUnavailable)
+			}
+		}
 		resp, err = adaptor.DoRequest(c, info, requestBody)
 	}
 	if err != nil {
@@ -609,7 +620,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, service.TaskErrorWrapperLocal(errors.New("upstream returned an empty response"), "fail_to_fetch_task", http.StatusBadGateway)
 	}
 	defer resp.Body.Close()
-	unexpectedHTTPStatus := (!hasAsyncProfile && resp.StatusCode != http.StatusOK) || (hasAsyncProfile && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices))
+	_, seedAudio := c.Get(constant.DramaSeedAudioSubmissionContextKey)
+	acceptAsyncReceipt := hasAsyncProfile || seedAudio
+	unexpectedHTTPStatus := resp.StatusCode != http.StatusOK
+	if acceptAsyncReceipt {
+		unexpectedHTTPStatus = resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices
+	}
 	var httpErrorBody []byte
 	if unexpectedHTTPStatus {
 		var readErr error
@@ -1151,6 +1167,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	if !exist || !service.CanvasTaskAccess(c, originTask) {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
+	}
+	if originTask.IsDramaSeedAudio() {
+		return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
 	}
 
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")

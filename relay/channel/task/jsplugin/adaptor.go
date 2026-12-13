@@ -308,6 +308,17 @@ func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info
 	if a.submit.BodyType == "multipart" {
 		req.Header.Set("Content-Type", c.GetHeader("Content-Type"))
 	}
+	if a.plugin.Meta.Key == "drama" && info.Action == constant.DramaSeedAudioAction {
+		if c == nil {
+			return fmt.Errorf("invalid Seed Audio submission")
+		}
+		value, _ := c.Get(constant.DramaSeedAudioSubmissionContextKey)
+		submission, ok := value.(model.TaskPluginSubmission)
+		if !ok || req.Method != http.MethodPost || submission.TaskID != info.PublicTaskID ||
+			req.Header.Get("Idempotency-Key") != submission.TaskID {
+			return fmt.Errorf("invalid Seed Audio submission")
+		}
+	}
 	if a.plugin.Meta.Key == constant.TaskPlatformHuahuoVideo || a.plugin.Meta.Key == "wolong" {
 		if req.Method != http.MethodPost || info.PublicTaskID == "" || info.ApiKey == "" {
 			if a.plugin.Meta.Key == "wolong" {
@@ -1647,6 +1658,11 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 			}
 			requestHeaders["Content-Type"] = c.GetHeader("Content-Type")
 			requestHeaders["Accept"] = c.GetHeader("Accept")
+			if value, _ := c.Get(constant.DramaSeedAudioSubmissionContextKey); value != nil {
+				if submission, ok := value.(model.TaskPluginSubmission); ok {
+					requestHeaders["Idempotency-Key"] = submission.TaskID
+				}
+			}
 			if strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data") {
 				if form, err := common.ParseMultipartFormReusable(c); err == nil {
 					defer form.RemoveAll()

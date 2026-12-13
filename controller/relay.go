@@ -454,6 +454,14 @@ func RelayTask(c *gin.Context) {
 	if action := c.GetString("task_action"); action != "" {
 		relayInfo.Action = action
 	}
+	if value, _ := c.Get(constant.DramaSeedAudioSubmissionContextKey); value != nil {
+		submission, ok := value.(model.TaskPluginSubmission)
+		if !ok || relayInfo.Action != constant.DramaSeedAudioAction || relayInfo.OriginModelName != constant.DramaSeedAudioModel {
+			respondTaskSubmissionError(c, service.TaskErrorWrapperLocal(errors.New("invalid audio submission"), "invalid_request", http.StatusBadRequest))
+			return
+		}
+		relayInfo.PublicTaskID = submission.TaskID
+	}
 
 	if taskErr := relay.ResolveOriginTask(c, relayInfo); taskErr != nil {
 		respondTaskSubmissionError(c, taskErr)
@@ -799,6 +807,12 @@ func executeTaskSubmissionWith(
 
 func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 	diagnostics := newTaskPluginSubmitDiagnostics(c)
+	status := http.StatusOK
+	if _, seedAudio := c.Get(constant.DramaSeedAudioSubmissionContextKey); seedAudio {
+		status = http.StatusAccepted
+		c.Header("Location", constant.DramaSeedAudioGenerationsPath+"/"+outcome.Task.TaskID)
+		c.Header("Cache-Control", "no-store")
+	}
 	otherRatios := outcome.RelayInfo.PriceData.OtherRatios()
 	if otherRatios == nil {
 		otherRatios = map[string]float64{}
@@ -816,7 +830,7 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 				if valueErr == nil {
 					if body, callErr := pinned.Plugin.Engine.CallPath(c.Request.Context(), "native", []string{pinned.Route.Render}, requestContext.JSValue(), viewValue); callErr == nil {
 						diagnostics.present(outcome.Task, "native_presenter")
-						c.JSON(http.StatusOK, body)
+						c.JSON(status, body)
 						return
 					} else {
 						logger.LogError(c, "task plugin native submit presenter failed: "+callErr.Error())
@@ -851,7 +865,7 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 		createdAt = outcome.Task.SubmitTime
 	}
 	diagnostics.present(outcome.Task, "host_fallback")
-	c.JSON(http.StatusOK, map[string]any{
+	c.JSON(status, map[string]any{
 		"id":         outcome.Task.TaskID,
 		"task_id":    outcome.Task.TaskID,
 		"status":     "queued",
@@ -877,7 +891,7 @@ func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 }
 
 func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *taskdto.TaskError, retryTimes int) bool {
-	if c.GetBool("async_media_execution") {
+	if _, seedAudio := c.Get(constant.DramaSeedAudioSubmissionContextKey); seedAudio || c.GetBool("async_media_execution") {
 		return false
 	}
 	if taskErr == nil || taskErr.NoRetry {

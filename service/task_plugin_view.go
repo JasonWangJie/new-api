@@ -67,6 +67,9 @@ func PublicTaskFailureReason(task *model.Task) string {
 	if task.Status != model.TaskStatusFailure {
 		return task.FailReason
 	}
+	if task.IsDramaSeedAudio() {
+		return SanitizeAsyncImageDiagnostic(task.FailReason, 512)
+	}
 	video := task.Platform == "drama" || task.PrivateData.AsyncMedia
 	if !video {
 		plugin, found := jsplugin.DefaultRegistry.Get(string(task.Platform))

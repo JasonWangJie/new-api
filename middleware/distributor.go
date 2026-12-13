@@ -721,7 +721,18 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 
 	var key string
 	var index int
-	if c.GetBool(ChannelSelectionPreviewKey) {
+	submissionValue, _ := c.Get(constant.DramaSeedAudioSubmissionContextKey)
+	if submission, ok := submissionValue.(model.TaskPluginSubmission); ok && submission.ChannelID > 0 {
+		for _, account := range service.ImageChannelAccounts(*channel, service.ImageAccountRouting{}) {
+			if service.ImageIdentityHash(channel.GetBaseURL(), account.Key) == submission.TargetHash {
+				key, index = account.Key, account.Index
+				break
+			}
+		}
+		if key == "" {
+			return types.NewErrorWithStatusCode(errors.New("the original audio account is unavailable"), types.ErrorCodeChannelNoAvailableKey, http.StatusServiceUnavailable)
+		}
+	} else if c.GetBool(ChannelSelectionPreviewKey) {
 		accounts := service.ImageChannelAccounts(*channel, service.ImageAccountRouting{})
 		if len(accounts) == 0 {
 			return types.NewError(errors.New("no enabled keys"), types.ErrorCodeChannelNoAvailableKey)

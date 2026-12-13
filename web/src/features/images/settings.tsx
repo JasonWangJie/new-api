@@ -1311,6 +1311,7 @@ export function ImagePoolForm({
       header: t('Media type'),
       cell: (binding) => {
         const mediaType = imagePoolMediaType(binding, config)
+        if (mediaType === 'audio') return t('Audio')
         return mediaType ? t(mediaType === 'video' ? 'Video' : 'Image') : '—'
       },
     },

@@ -397,7 +397,11 @@ func TestDramaVideoModelsAndUpstreamRoutes(t *testing.T) {
 
 func TestDramaVideoPricingRowsPreserveGenerationLimits(t *testing.T) {
 	plugin := loadDramaVideoPlugin(t)
-	for _, modelName := range plugin.Meta.Models {
+	videoModels := plugin.Meta.Protocols[0].Models
+	if len(videoModels) == 0 {
+		videoModels = plugin.Meta.Models
+	}
+	for _, modelName := range videoModels {
 		t.Run(modelName, func(t *testing.T) {
 			profile, found := plugin.Meta.VideoProfileForModel(modelName)
 			require.True(t, found)

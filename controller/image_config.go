@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -126,7 +127,7 @@ func GetImageChannelPoolOptions(c *gin.Context) {
 	group := c.Query("group")
 	platform := c.Query("platform")
 	mediaType := c.Query("media_type")
-	if mediaType != "" && mediaType != "image" && mediaType != "video" {
+	if mediaType != "" && mediaType != "image" && mediaType != "video" && !(mediaType == "audio" && platform == "mixed") {
 		imageManagementError(c, 400, errors.New("Invalid pool media type"))
 		return
 	}
@@ -474,8 +475,17 @@ func SaveImageChannelPool(c *gin.Context) {
 		return
 	}
 	input.Model = strings.TrimSpace(input.Model)
-	if input.MediaType != "" && input.MediaType != "image" && input.MediaType != "video" {
+	if input.MediaType != "" && input.MediaType != "image" && input.MediaType != "video" && input.MediaType != "audio" {
 		imageManagementError(c, 400, errors.New("Invalid pool media type"))
+		return
+	}
+	if input.MediaType == "audio" &&
+		(input.Platform != "mixed" || input.Mode != "model" || input.Model != constant.DramaSeedAudioModel || input.Resolution != "") {
+		imageManagementError(c, http.StatusBadRequest, errors.New("Seed Audio requires a model-only audio pool"))
+		return
+	}
+	if input.MediaType == "audio" && input.FallbackChannelID != nil && *input.FallbackChannelID != 0 {
+		imageManagementError(c, http.StatusBadRequest, errors.New("Seed Audio retries reuse the original channel"))
 		return
 	}
 	if input.Platform == "mixed" && input.MediaType == "" {

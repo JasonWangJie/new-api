@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,9 +15,15 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -778,6 +785,248 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 	assert.Contains(t, recorder.Body.String(), `"task_status":"succeed"`)
 	assert.NotContains(t, recorder.Body.String(), "private_upstream_id")
 	assert.NotContains(t, recorder.Body.String(), "secret.example")
+}
+
+func TestDramaSeedAudioGenerationThroughNativeRoutes(t *testing.T) {
+	const endpoint = constant.DramaSeedAudioGenerationsPath
+	const modelName = constant.DramaSeedAudioModel
+	const input = `{"model":"seed-audio-1.5","prompt":"为 @1 配音，参考 @2 的音色","videos":["https://files.example/scene.mp4"],"audios":["https://files.example/voice.wav"]}`
+	const resultURL = "https://files.example/generated.mp4"
+	const balance = 1_000_000
+	database := imageRouterDatabase(t, "drama-seed-audio")
+	logDatabase := imageRouterDatabase(t, "drama-seed-audio-logs")
+	previousDB, previousLog := model.DB, model.LOG_DB
+	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	previousRedis, previousCache, previousBatch := common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled
+	previousMaster, previousConsume := common.IsMasterNode, common.LogConsumeEnabled
+	previousPrices := ratio_setting.ModelPrice2JSONString()
+	previousAdaptor := service.GetTaskAdaptorFunc
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLog
+		common.SetDatabaseTypes(previousMainType, previousLogType)
+		common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled = previousRedis, previousCache, previousBatch
+		common.IsMasterNode, common.LogConsumeEnabled = previousMaster, previousConsume
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices))
+		service.GetTaskAdaptorFunc = previousAdaptor
+	})
+	model.DB = database
+	dialect := common.DatabaseType(database.Dialector.Name())
+	common.SetDatabaseTypes(dialect, dialect)
+	common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled = false, false, false
+	t.Setenv("LOG_SQL_DSN", "")
+	common.IsMasterNode, common.LogConsumeEnabled = false, true
+	require.NoError(t, model.InitLogDB())
+	model.LOG_DB = logDatabase
+	require.NoError(t, logDatabase.AutoMigrate(&model.Log{}))
+	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Task{}, &model.Option{}, &model.CanvasGrant{}, &model.TaskPlugin{}, &model.TaskPluginSubmission{}, &model.ImageChannelPool{}))
+	service.InitHttpClient()
+	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor { return relay.GetTaskAdaptor(platform) }
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"seed-audio-1.5":0.02}`))
+	for _, user := range []model.User{
+		{Id: 91, Username: "seed-audio-owner", AffCode: "a091", Group: "default", Quota: balance, Status: common.UserStatusEnabled, Setting: `{"billing_preference":"wallet_only"}`},
+		{Id: 92, Username: "seed-audio-other", AffCode: "a092", Group: "default", Quota: balance, Status: common.UserStatusEnabled},
+	} {
+		require.NoError(t, database.Create(&user).Error)
+	}
+	for _, token := range []model.Token{
+		{Id: 91, UserId: 91, Key: "seedaudioownertoken", Status: common.TokenStatusEnabled, RemainQuota: balance, ExpiredTime: -1, Group: "default"},
+		{Id: 92, UserId: 92, Key: "seedaudioothertoken", Status: common.TokenStatusEnabled, RemainQuota: balance, ExpiredTime: -1, Group: "default"},
+	} {
+		require.NoError(t, database.Create(&token).Error)
+	}
+
+	var posts, polls atomic.Int32
+	var lostReceiptKey atomic.Value
+	firstPost, releasePost := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.Equal(t, "Bearer upstream-audio-key", r.Header.Get("Authorization"))
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == endpoint:
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			assert.JSONEq(t, input, string(body))
+			assert.True(t, strings.HasPrefix(r.Header.Get("Idempotency-Key"), "task_"))
+			switch posts.Add(1) {
+			case 1:
+				close(firstPost)
+				<-releasePost
+			case 2:
+				lostReceiptKey.Store(r.Header.Get("Idempotency-Key"))
+				http.Error(w, "receipt temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			case 3:
+				assert.Equal(t, lostReceiptKey.Load(), r.Header.Get("Idempotency-Key"))
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = io.WriteString(w, `{"id":"provider-recovered-audio","status":"queued"}`)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{"id":"provider-private-seed-audio","status":"queued"}`)
+		case r.Method == http.MethodGet && r.URL.Path == endpoint+"/provider-private-seed-audio":
+			if polls.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"id":"provider-private-seed-audio","status":"processing"}`)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"id":"provider-private-seed-audio","status":"completed","url":%q}`, resultURL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releasePost) }) })
+	setting := `{"task_plugin_key":"drama"}`
+	channel := model.Channel{
+		Type: constant.ChannelTypeTaskPlugin, Name: "seed-audio-drama", Status: common.ChannelStatusEnabled,
+		Key: "upstream-audio-key", BaseURL: &upstream.URL, Setting: &setting, Models: modelName + ",seedance2.5-A", Group: "default",
+	}
+	require.NoError(t, channel.Insert())
+	poolConfig := fmt.Sprintf(`{"group":"default","platform":"mixed","media_type":"audio","mode":"model","model":"seed-audio-1.5","channels":[{"id":%d,"weight":100}],"expected_ids":[]}`, channel.Id)
+	optionsRecorder := httptest.NewRecorder()
+	optionsRequest, _ := gin.CreateTestContext(optionsRecorder)
+	optionsRequest.Request = httptest.NewRequest(http.MethodGet, "/pool/options?group=default&platform=mixed&media_type=audio", nil)
+	controller.GetImageChannelPoolOptions(optionsRequest)
+	require.Equal(t, http.StatusOK, optionsRecorder.Code, optionsRecorder.Body.String())
+	assert.Contains(t, optionsRecorder.Body.String(), `"media_types":["audio"]`)
+	poolRecorder := httptest.NewRecorder()
+	poolRequest, _ := gin.CreateTestContext(poolRecorder)
+	poolRequest.Request = httptest.NewRequest(http.MethodPut, "/pool", strings.NewReader(poolConfig))
+	controller.SaveImageChannelPool(poolRequest)
+	require.Equal(t, http.StatusOK, poolRecorder.Code, poolRecorder.Body.String())
+	assert.Contains(t, poolRecorder.Body.String(), `"media_type":"audio"`)
+	snapshot, err := model.GetTaskPluginSyncSnapshot()
+	require.NoError(t, err)
+	assert.NotContains(t, snapshot.VideoModels["drama"], modelName)
+	drama, found := jsplugin.DefaultRegistry.Get("drama")
+	require.True(t, found)
+	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{drama}, productionPluginRouteHandlers)
+	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
+	_, audioAsVideo := registry.Generation().LookupEndpoint(http.MethodPost, "/v1/videos", modelName)
+	assert.False(t, audioAsVideo)
+	_, videoAvailable := registry.Generation().LookupEndpoint(http.MethodPost, "/v1/videos", "seedance2.5-A")
+	assert.True(t, videoAvailable)
+	offPoolPriority := int64(100)
+	offPoolChannel := model.Channel{
+		Type: constant.ChannelTypeTaskPlugin, Name: "seed-audio-off-pool", Status: common.ChannelStatusEnabled,
+		Key: "different-upstream-account", BaseURL: &upstream.URL, Setting: &setting, Models: modelName, Group: "default", Priority: &offPoolPriority,
+	}
+	require.NoError(t, offPoolChannel.Insert())
+	request := func(method, path, key, body, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer sk-"+token)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		recorder := httptest.NewRecorder()
+		outer.ServeHTTP(recorder, req)
+		return recorder
+	}
+	const ownerToken = "seedaudioownertoken"
+	for _, invalid := range []struct{ key, body string }{
+		{"", input},
+		{strings.Repeat("x", 129), input},
+		{"bad-reference", strings.Replace(input, "@2", "@3", 1)},
+		{"missing-reference", strings.Replace(input, "@2", "参考音频", 1)},
+		{"mixed-image", strings.Replace(input, `"videos":`, `"images":["https://files.example/image.png"],"videos":`, 1)},
+		{"invalid-url", strings.Replace(input, "https://files.example/voice.wav", "file:///voice.wav", 1)},
+	} {
+		response := request(http.MethodPost, endpoint, invalid.key, invalid.body, ownerToken)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	}
+	require.Zero(t, posts.Load())
+	firstResponse := make(chan *httptest.ResponseRecorder, 1)
+	go func() { firstResponse <- request(http.MethodPost, endpoint, "same-audio", input, ownerToken) }()
+	select {
+	case <-firstPost:
+	case response := <-firstResponse:
+		t.Fatalf("submission ended before reaching upstream: HTTP %d %s", response.Code, response.Body.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("submission did not reach mock upstream")
+	}
+	concurrent := request(http.MethodPost, endpoint, "same-audio", input, ownerToken)
+	assert.Equal(t, http.StatusServiceUnavailable, concurrent.Code, concurrent.Body.String())
+	assert.Equal(t, "1", concurrent.Header().Get("Retry-After"))
+	releaseOnce.Do(func() { close(releasePost) })
+	first := <-firstResponse
+	require.Equal(t, http.StatusAccepted, first.Code, first.Body.String())
+	var accepted map[string]any
+	require.NoError(t, common.Unmarshal(first.Body.Bytes(), &accepted))
+	id, _ := accepted["id"].(string)
+	require.NotEmpty(t, id)
+	assert.Equal(t, endpoint+"/"+id, first.Header().Get("Location"))
+	assert.Equal(t, "queued", accepted["status"])
+	assert.Equal(t, modelName, accepted["model"])
+	assert.NotContains(t, first.Body.String(), "provider-private-seed-audio")
+
+	replayed := request(http.MethodPost, endpoint, "same-audio", input, ownerToken)
+	require.Equal(t, http.StatusAccepted, replayed.Code, replayed.Body.String())
+	assert.Equal(t, "true", replayed.Header().Get("X-Idempotency-Replayed"))
+	assert.JSONEq(t, first.Body.String(), replayed.Body.String())
+	conflict := request(http.MethodPost, endpoint, "same-audio", strings.Replace(input, "音色", "语速", 1), ownerToken)
+	assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+	assert.Equal(t, int32(1), posts.Load())
+
+	unowned := request(http.MethodGet, endpoint+"/"+id, "", "", "seedaudioothertoken")
+	assert.Equal(t, http.StatusNotFound, unowned.Code, unowned.Body.String())
+	var stored model.Task
+	for _, status := range []string{"processing", "completed"} {
+		require.NoError(t, database.Where("task_id = ?", id).Take(&stored).Error)
+		upstreamID := stored.GetUpstreamTaskID()
+		service.DispatchPlatformUpdate(t.Context(), stored.Platform, map[int][]string{channel.Id: {upstreamID}}, map[string]*model.Task{upstreamID: &stored})
+		response := request(http.MethodGet, endpoint+"/"+id, "", "", ownerToken)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), `"status":"`+status+`"`)
+		assert.NotContains(t, response.Body.String(), upstreamID)
+		if status == "completed" {
+			assert.Contains(t, response.Body.String(), resultURL)
+		}
+	}
+	var user model.User
+	require.NoError(t, database.First(&user, 91).Error)
+	quota := common.QuotaRound(0.02 * common.QuotaPerUnit)
+	assert.Equal(t, balance-quota, user.Quota)
+	var count int64
+	require.NoError(t, database.Model(&model.Task{}).Where("task_id = ?", id).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+	var consumeLog model.Log
+	require.NoError(t, logDatabase.Where("type = ? AND model_name = ?", model.LogTypeConsume, modelName).Take(&consumeLog).Error)
+	assert.Equal(t, quota, consumeLog.Quota)
+	require.NoError(t, logDatabase.Model(&model.Log{}).Where("type = ? AND model_name = ?", model.LogTypeConsume, modelName).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+	assert.Equal(t, int32(2), polls.Load())
+
+	pricing := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	previousPricing := *pricing
+	t.Cleanup(func() { *pricing = previousPricing })
+	pricing.BillingMode = map[string]string{modelName: billing_setting.BillingModeTieredExpr}
+	pricing.BillingExpr = map[string]string{modelName: `tier("base", u("requests") * 0.02)`}
+	lost := request(http.MethodPost, endpoint, "lost-receipt", input, ownerToken)
+	require.Equal(t, http.StatusServiceUnavailable, lost.Code, lost.Body.String())
+	require.NoError(t, database.Model(&model.ImageChannelPool{}).Where("channel_id = ?", channel.Id).Update("channel_id", offPoolChannel.Id).Error)
+	recovered := request(http.MethodPost, endpoint, "lost-receipt", input, ownerToken)
+	require.Equal(t, http.StatusAccepted, recovered.Code, recovered.Body.String())
+	assert.Equal(t, int32(3), posts.Load())
+	var recoveredTask model.Task
+	recoveredID := strings.TrimPrefix(recovered.Header().Get("Location"), endpoint+"/")
+	require.NoError(t, database.Where("task_id = ?", recoveredID).Take(&recoveredTask).Error)
+	assert.Equal(t, channel.Id, recoveredTask.ChannelId)
+	assert.Equal(t, lostReceiptKey.Load(), recoveredTask.TaskID)
+	assert.Equal(t, "provider-recovered-audio", recoveredTask.GetUpstreamTaskID())
+	require.NotNil(t, recoveredTask.PrivateData.BillingContext)
+	require.NotNil(t, recoveredTask.PrivateData.BillingContext.TieredSnapshot)
+	assert.EqualValues(t, 1, recoveredTask.PrivateData.BillingContext.TieredSnapshot.UsageFacts["requests"])
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		var wallet model.User
+		var token model.Token
+		if assert.NoError(collect, database.First(&wallet, 91).Error) && assert.NoError(collect, database.First(&token, 91).Error) {
+			assert.Equal(collect, balance-2*quota, wallet.Quota)
+			assert.Equal(collect, balance-2*quota, token.RemainQuota)
+		}
+	}, 5*time.Second, 20*time.Millisecond)
 }
 
 func newPluginRouterTest(

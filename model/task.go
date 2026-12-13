@@ -354,6 +354,11 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 	return t
 }
 
+func (t *Task) IsDramaSeedAudio() bool {
+	return t != nil && t.Platform == "drama" && t.Action == constant.DramaSeedAudioAction &&
+		t.Properties.OriginModelName == constant.DramaSeedAudioModel
+}
+
 func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQueryParams) []*Task {
 	var tasks []*Task
 	var err error

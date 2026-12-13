@@ -114,15 +114,17 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, bindi
 			c.Writer.Status(),
 		)
 	}
-	return []gin.HandlerFunc{
+	handlers := []gin.HandlerFunc{
 		pinRoute,
 		middleware.TokenAuth(),
 		middleware.SystemPerformanceCheck(),
 		middleware.ModelRequestRateLimit(),
 		middleware.PrepareTaskPluginRoute(),
-		middleware.Distribute(),
-		controller.RelayTask,
 	}
+	if binding.Plugin.Meta.Key == "drama" && binding.Route.Method == http.MethodPost && binding.Route.Path == constant.DramaSeedAudioGenerationsPath {
+		handlers = append(handlers, controller.PrepareDramaSeedAudioSubmission)
+	}
+	return append(handlers, middleware.Distribute(), controller.RelayTask)
 }
 
 func (b *pluginGenerationBuilder) prepare(candidate, current *jsplugin.RoutingGeneration) (jsplugin.PreparedRoutingGeneration, error) {

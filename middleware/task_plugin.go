@@ -117,6 +117,15 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			renderTaskPluginQuery(c, pinned, requestContext, []string{taskID}, pinned.Route.Render, false)
 			return
 		}
+		if pinned.Plugin.Meta.Key == "drama" && pinned.Route.Path == constant.DramaSeedAudioGenerationsPath &&
+			common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+			value, _ := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
+			allowed, _ := value.(map[string]bool)
+			if !tokenModelLimitAllows(allowed, constant.DramaSeedAudioModel) {
+				abortTaskPluginRouteErrorDetail(c, http.StatusForbidden, "This token has no access to the audio model")
+				return
+			}
+		}
 
 		if len(pinned.Route.Models) > 0 {
 			bodyValue, _ := bodyObject["value"].(map[string]any)
@@ -1250,7 +1259,9 @@ func renderTaskPluginQuery(
 	views := make([]map[string]any, 0, len(taskIDs))
 	for _, taskID := range taskIDs {
 		task := tasksByID[taskID]
-		if !service.CanvasTaskAccess(c, task) || task.PrivateData.VideoRouting != nil {
+		if !service.CanvasTaskAccess(c, task) || task.PrivateData.VideoRouting != nil ||
+			(pinned.Plugin.Meta.Key == "drama" && pinned.Route.Path == constant.DramaSeedAudioGenerationsPath+"/:task_id" &&
+				!task.IsDramaSeedAudio()) {
 			logger.LogDebug(
 				c,
 				"task_plugin subsystem=query event=lookup_failed generation=%d plugin=%q reason=task_not_found requested=%d found=%d",

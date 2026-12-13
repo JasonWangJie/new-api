@@ -440,12 +440,14 @@ export type ImageStorageProfile = {
   active: boolean
   path_style: boolean
 }
+export type ImagePoolMediaType = 'image' | 'video' | 'audio'
+
 export type ImageChannelPool = {
   id?: number
   binding_key: string
   group: string
   platform: string
-  media_type?: 'image' | 'video'
+  media_type?: ImagePoolMediaType
   mode: string
   model: string
   resolution: string
@@ -497,7 +499,7 @@ export type ImagePoolSelectionOptions = {
   models: {
     id: string
     label: string
-    media_types?: ('image' | 'video')[]
+    media_types?: ImagePoolMediaType[]
     channel_ids: number[]
   }[]
   channels: { id: number; name: string }[]

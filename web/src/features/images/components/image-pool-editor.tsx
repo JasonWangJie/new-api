@@ -44,6 +44,7 @@ import {
 import type {
   ImageAdminConfiguration,
   ImageChannelPool,
+  ImagePoolMediaType,
   ImagePoolSelectionOptions,
 } from '../types'
 import { ImageGroupSelect } from './image-group-select'
@@ -71,12 +72,13 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
   const editing = !!props.binding && !copying
   const [group, setGroup] = useState(props.binding?.group || 'default')
   const [platform, setPlatform] = useState(props.binding?.platform || 'openai')
-  const [mediaType, setMediaType] = useState<'image' | 'video'>(() =>
+  const [mediaType, setMediaType] = useState<ImagePoolMediaType>(() =>
     props.binding
       ? imagePoolMediaType(props.binding, props.config) || 'image'
       : 'image'
   )
   const [mode, setMode] = useState(props.binding?.mode || 'resolution')
+  const audioPool = platform === 'mixed' && mediaType === 'audio'
   const [model, setModel] = useState(props.binding?.model || '')
   const [resolution, setResolution] = useState(
     props.binding?.resolution || '1K'
@@ -151,11 +153,16 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
     enabled: group.trim().length > 0 && platform.length > 0,
   })
   const modelOptions = useMemo(() => {
+    const mediaLabels = {
+      image: t('Images'),
+      video: t('Video'),
+      audio: t('Audio'),
+    }
     const options = (poolOptions.data?.models || []).map((item) => ({
       value: item.id,
       label:
         item.media_types && item.media_types.length > 0
-          ? `${item.label} · ${item.media_types.map((media) => t(media === 'video' ? 'Video' : 'Images')).join(' + ')}`
+          ? `${item.label} · ${item.media_types.map((media) => mediaLabels[media]).join(' + ')}`
           : item.label,
     }))
     if (model && !options.some((option) => option.value === model)) {
@@ -245,7 +252,7 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
         mode,
         model: mode === 'resolution' ? '' : model,
         resolution: mode === 'model' ? '' : resolution,
-        fallback_channel_id: fallbackChannelId,
+        fallback_channel_id: audioPool ? 0 : fallbackChannelId,
         channels: channelIds.map((id) => ({
           id,
           weight: weights[id] ?? 0,
@@ -358,7 +365,11 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
               }))}
               onChange={(value) => {
                 setPlatform(value)
-                if (copying) return
+                if (value !== 'mixed' && audioPool) {
+                  setMediaType('image')
+                } else if (copying) {
+                  return
+                }
                 setModel('')
                 setChannelIds([])
                 setFallbackChannelId(0)
@@ -373,9 +384,11 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
                 options={[
                   { value: 'image', label: t('Image') },
                   { value: 'video', label: t('Video') },
+                  { value: 'audio', label: t('Audio') },
                 ]}
                 onChange={(value) => {
-                  setMediaType(value as 'image' | 'video')
+                  setMediaType(value as ImagePoolMediaType)
+                  if (value === 'audio') setMode('model')
                   setModel('')
                   setChannelIds([])
                   setFallbackChannelId(0)
@@ -383,7 +396,7 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
                 }}
               />
             )}
-            {platform === 'mixed' && (
+            {platform === 'mixed' && !audioPool && (
               <FieldDescription className='sm:col-span-2'>
                 {t(
                   'Mixed scheduling routes asynchronous image and video requests without provider. Explicit provider requests keep their platform routing.'
@@ -391,15 +404,16 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
               </FieldDescription>
             )}
             <ImageSelect
-              disabled={busy || !props.canManage || editing}
+              disabled={busy || !props.canManage || editing || audioPool}
               label={t('Pool binding')}
               value={mode}
-              options={['resolution', 'model', 'model_resolution'].map(
-                (value) => ({
-                  value,
-                  label: t(imageLabel(value)),
-                })
-              )}
+              options={(audioPool
+                ? ['model']
+                : ['resolution', 'model', 'model_resolution']
+              ).map((value) => ({
+                value,
+                label: t(imageLabel(value)),
+              }))}
               onChange={(value) => {
                 setMode(value)
                 if (value === 'resolution') setModel('')
@@ -477,26 +491,28 @@ export function ImagePoolEditor(props: ImagePoolEditorProps) {
                 }
               />
             </Field>
-            <Field>
-              <ImageSelect
-                label={t('Fallback channel')}
-                value={String(fallbackChannelId)}
-                options={fallbackOptions}
-                onChange={(value) => setFallbackChannelId(Number(value))}
-                disabled={
-                  busy ||
-                  !props.canManage ||
-                  poolOptions.isLoading ||
-                  poolOptions.isError ||
-                  channelIds.length === 0
-                }
-              />
-              <FieldDescription>
-                {t(
-                  'On a channel-switch retry, try this pool member first, even at zero weight. Initial requests still follow pool weights; if it is unavailable, use the existing selection rules.'
-                )}
-              </FieldDescription>
-            </Field>
+            {!audioPool && (
+              <Field>
+                <ImageSelect
+                  label={t('Fallback channel')}
+                  value={String(fallbackChannelId)}
+                  options={fallbackOptions}
+                  onChange={(value) => setFallbackChannelId(Number(value))}
+                  disabled={
+                    busy ||
+                    !props.canManage ||
+                    poolOptions.isLoading ||
+                    poolOptions.isError ||
+                    channelIds.length === 0
+                  }
+                />
+                <FieldDescription>
+                  {t(
+                    'On a channel-switch retry, try this pool member first, even at zero weight. Initial requests still follow pool weights; if it is unavailable, use the existing selection rules.'
+                  )}
+                </FieldDescription>
+              </Field>
+            )}
             {poolOptions.isError && (
               <p
                 className='text-destructive text-sm sm:col-span-2'

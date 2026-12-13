@@ -39,6 +39,7 @@ type ChannelFilterKind string
 
 const (
 	FilterRequestPath         ChannelFilterKind = "request_path"
+	FilterChannelID           ChannelFilterKind = "channel_id"
 	FilterTaskPluginIdentity  ChannelFilterKind = "task_plugin_identity"
 	FilterResponsesWebSocket  ChannelFilterKind = "responses_websocket"
 	FilterTaskVideoCapability ChannelFilterKind = "task_video_capability"
@@ -47,6 +48,7 @@ const (
 type ChannelFilter struct {
 	TaskVideoValidator     func(kitdto.ChannelSettings, string) bool
 	Kind                   ChannelFilterKind
+	ChannelID              int
 	RequestPath            string
 	TaskPluginKey          string
 	TaskPluginKeys         []string

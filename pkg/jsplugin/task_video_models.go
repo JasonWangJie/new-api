@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
@@ -35,6 +36,9 @@ func WithTaskVideoModels(plugin *LoadedPlugin, configs map[string]dto.TaskVideoM
 	presets := make(map[string]string)
 	legacyPresets := make(map[string]string)
 	for name := range configs {
+		if copy.Meta.Key == "drama" && name == constant.DramaSeedAudioModel {
+			continue
+		}
 		if keepsPresets && len(configs[name].PresetModels) == 0 {
 			preset := configs[name].PresetModel
 			if preset == "" {
@@ -80,6 +84,14 @@ func WithTaskVideoModels(plugin *LoadedPlugin, configs map[string]dto.TaskVideoM
 	for _, name := range names {
 		if !slices.Contains(copy.Meta.Models, name) {
 			copy.Meta.Models = append(copy.Meta.Models, name)
+		}
+		if copy.Meta.Key == "drama" {
+			for i := range copy.Meta.Protocols {
+				claim := &copy.Meta.Protocols[i]
+				if claim.Name == "openai_video" && len(claim.Models) > 0 && !slices.Contains(claim.Models, name) {
+					claim.Models = append(claim.Models, name)
+				}
+			}
 		}
 		config := configs[name]
 		delete(copy.presetVideoAliases, name)
@@ -221,7 +233,7 @@ func LegacyTaskVideoModel(meta Meta, name string) (string, bool) {
 		return "", false
 	}
 	canonical, declared := meta.declaredModel(name)
-	if !declared {
+	if !declared || (meta.Key == "drama" && canonical == constant.DramaSeedAudioModel) {
 		return "", false
 	}
 	_, profiled := meta.VideoProfileForModel(canonical)

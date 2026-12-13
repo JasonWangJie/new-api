@@ -1082,3 +1082,69 @@ test('mixed image and video bindings with one model edit separate media targets'
     )
   )
 })
+
+test('selecting Audio creates a model-only Drama pool with the chosen weight', async () => {
+  vi.mocked(imageRequest).mockImplementation(async (url, method, data) => {
+    if (method === 'GET' && url.includes('media_type=audio')) {
+      return {
+        models: [
+          {
+            id: 'seed-audio-1.5',
+            label: 'seed-audio-1.5',
+            media_types: ['audio'],
+            channel_ids: [22],
+          },
+        ],
+        channels: [{ id: 22, name: 'Drama' }],
+      }
+    }
+    if (method === 'PUT') return data
+    return openAIOptions
+  })
+  const user = userEvent.setup()
+  renderPool()
+  await user.click(
+    screen.getByRole('button', { name: 'Add channel pool binding' })
+  )
+  await user.click(screen.getByRole('combobox', { name: 'Platform' }))
+  await user.click(screen.getByRole('option', { name: 'Mixed scheduling' }))
+  await user.click(screen.getByRole('combobox', { name: 'Media type' }))
+  await user.click(screen.getByRole('option', { name: 'Audio' }))
+  const binding = screen.getByRole('combobox', { name: 'Pool binding' })
+  expect(binding).toBeDisabled()
+  expect(binding).toHaveTextContent('Model')
+  expect(
+    screen.queryByRole('combobox', { name: 'Resolution' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('combobox', { name: 'Fallback channel' })
+  ).not.toBeInTheDocument()
+
+  const model = screen.getByRole('combobox', { name: 'Model' })
+  await waitFor(() => expect(model).toBeEnabled())
+  await user.click(model)
+  await user.click(
+    screen.getByRole('option', { name: 'seed-audio-1.5 · Audio' })
+  )
+  await user.click(screen.getByRole('combobox', { name: 'Channels' }))
+  await user.click(screen.getByRole('option', { name: '#22 · Drama' }))
+  await user.keyboard('{Escape}')
+  const weight = screen.getByRole('spinbutton', { name: 'Weight 22' })
+  await user.clear(weight)
+  await user.type(weight, '100')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(imageRequest).toHaveBeenCalledWith(
+      '/api/option/images/pool',
+      'PUT',
+      expect.objectContaining({
+        platform: 'mixed',
+        media_type: 'audio',
+        mode: 'model',
+        model: 'seed-audio-1.5',
+        resolution: '',
+        channels: [{ id: 22, weight: 100 }],
+      })
+    )
+  )
+})

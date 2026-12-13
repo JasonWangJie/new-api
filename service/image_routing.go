@@ -642,6 +642,21 @@ func GetMediaPoolSelectionOptions(ctx context.Context, group, platform, mediaTyp
 		Models:   make([]ImagePoolModelOption, 0),
 		Channels: make([]ImagePoolChannelOption, 0),
 	}
+	if mediaType == "audio" {
+		channels, err := dramaSeedAudioEligibleChannels(ctx, group)
+		if err != nil || len(channels) == 0 {
+			return options, err
+		}
+		modelOption := ImagePoolModelOption{
+			Id: constant.DramaSeedAudioModel, Label: constant.DramaSeedAudioModel, MediaTypes: []string{"audio"},
+		}
+		for _, channel := range channels {
+			options.Channels = append(options.Channels, ImagePoolChannelOption{Id: channel.Id, Name: channel.Name})
+			modelOption.ChannelIds = append(modelOption.ChannelIds, channel.Id)
+		}
+		options.Models = append(options.Models, modelOption)
+		return options, nil
+	}
 	var abilities []model.Ability
 	if err := model.DB.WithContext(ctx).Where(map[string]any{"group": group, "enabled": true}).Find(&abilities).Error; err != nil {
 		return options, err
@@ -813,8 +828,11 @@ func GetMediaPoolFallbackChannelID(ctx context.Context, bindingKey string) (int,
 	return ids[0], nil
 }
 
-// MediaPoolBindingKey isolates new mixed video bindings from every legacy pool.
+// MediaPoolBindingKey keeps mixed audio and video bindings separate from legacy pools.
 func MediaPoolBindingKey(policy model.ImageGroupPolicy, modelName, resolution, mediaType string) string {
+	if policy.Platform == "mixed" && mediaType == "audio" {
+		return ImageIdentityHash("mixed-audio-pool", policy.Group, modelName)
+	}
 	if policy.Platform != "mixed" || mediaType != "video" {
 		return ImagePoolBindingKey(policy, modelName, resolution)
 	}
@@ -832,6 +850,9 @@ func PoolMediaType(pool model.ImageChannelPool) string {
 		return ""
 	}
 	policy := model.ImageGroupPolicy{Group: pool.Group, Platform: pool.Platform, PoolMode: pool.Mode}
+	if pool.BindingKey == MediaPoolBindingKey(policy, pool.Model, "", "audio") {
+		return "audio"
+	}
 	if pool.BindingKey == MediaPoolBindingKey(policy, pool.Model, pool.Resolution, "video") {
 		return "video"
 	}

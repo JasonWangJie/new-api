@@ -98,6 +98,9 @@ func taskVideoModelHasProtocol(meta jsplugin.Meta, upstream string) bool {
 }
 
 func resolveTaskVideoResolutionBinding(settings dto.ChannelSettings, upstream, resolution string, source *jsplugin.Meta) (taskVideoModelBinding, error) {
+	if settings.TaskPluginKey == "drama" && upstream == constant.DramaSeedAudioModel {
+		return taskVideoModelBinding{}, fmt.Errorf("model %s uses the audio generations endpoint", upstream)
+	}
 	var config dto.TaskVideoModelConfig
 	var meta jsplugin.Meta
 	var hasMeta bool
@@ -165,6 +168,16 @@ func resolveTaskVideoResolutionBinding(settings dto.ChannelSettings, upstream, r
 
 func (channel *Channel) taskVideoModelBindings(settings dto.ChannelSettings, publicModel string, source *jsplugin.Meta) ([]taskVideoModelBinding, error) {
 	targets, mapped := settings.VideoResolutionModelMapping[publicModel]
+	if settings.TaskPluginKey == "drama" && publicModel == constant.DramaSeedAudioModel {
+		upstream, _, err := channel.taskVideoOrdinaryUpstream(publicModel)
+		if err != nil {
+			return nil, err
+		}
+		if mapped || upstream != publicModel {
+			return nil, fmt.Errorf("model %s must use its original name on the audio generations endpoint", publicModel)
+		}
+		return nil, nil
+	}
 	var bindings []taskVideoModelBinding
 	if mapped {
 		bindings = make([]taskVideoModelBinding, 0, len(targets)+1)
@@ -187,6 +200,9 @@ func (channel *Channel) taskVideoModelBindings(settings dto.ChannelSettings, pub
 	upstream, explicit, err := channel.taskVideoOrdinaryUpstream(publicModel)
 	if err != nil {
 		return nil, err
+	}
+	if settings.TaskPluginKey == "drama" && upstream == constant.DramaSeedAudioModel {
+		return nil, fmt.Errorf("model %s must use its original name on the audio generations endpoint", upstream)
 	}
 	if !configured {
 		// Other task plugins resolve ordinary models from their own declarations.
