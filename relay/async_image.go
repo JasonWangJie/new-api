@@ -190,12 +190,30 @@ func FreezeAsyncImageBilling(ctx context.Context, token model.Token, request ser
 		return service.MediaBillingSnapshot{}, errors.New("image upscale pricing changed during admission")
 	}
 	info.PriceData = price
-	if request.Platform == "openai" {
+	svgPerLayer := request.OutputMode == dto.ImageOutputSVGLayers
+	billSVGPreview := false
+	if request.UsesImageLayering() {
+		maxUnits := dto.MaxImageLayerResults
+		if svgPerLayer {
+			cfg, err := service.GetImageRuntimeConfig(ctx)
+			if err != nil {
+				return service.MediaBillingSnapshot{}, err
+			}
+			billSVGPreview = cfg.BillAsyncSVGPreview
+			if billSVGPreview {
+				maxUnits++
+			}
+		}
+		if err := prepareAsyncImageLayerPrice(info, request.OutputMode, maxUnits); err != nil {
+			return service.MediaBillingSnapshot{}, err
+		}
+	} else if request.Platform == "openai" {
 		if err := service.EstimateImageBillingForRequest(info, request.Count, parsed.(*dto.ImageRequest).BillingParameters != nil && parsed.(*dto.ImageRequest).BillingParameters.PromptExtend != nil && *parsed.(*dto.ImageRequest).BillingParameters.PromptExtend); err != nil {
 			return service.MediaBillingSnapshot{}, err
 		}
 	}
-	snapshot := service.MediaBillingSnapshot{Price: info.PriceData, Ratios: info.PriceData.OtherRatios(), Tiered: info.TieredBillingSnapshot, Clamp: info.QuotaClamp, ImageQuotaBeforeGroup: info.ImageQuotaBeforeGroup}
+	snapshot := service.MediaBillingSnapshot{Price: info.PriceData, Ratios: info.PriceData.OtherRatios(), Tiered: info.TieredBillingSnapshot, Clamp: info.QuotaClamp, ImageQuotaBeforeGroup: info.ImageQuotaBeforeGroup, ImageLayerPricing: info.BillingRequestInput.Frozen,
+		ImageSVGPerLayer: svgPerLayer, ImageSVGPreviewBilled: billSVGPreview}
 	if selected != nil && selected.Type == constant.ChannelTypeTaskPlugin && selected.GetSetting().TaskPluginKey == constant.HuahuoImagePluginKey {
 		if err := validateMixedImageTokenUsage(&snapshot, dto.ImageCapability{}, nil); err != nil {
 			return service.MediaBillingSnapshot{}, err
@@ -205,6 +223,9 @@ func FreezeAsyncImageBilling(ctx context.Context, token model.Token, request ser
 }
 
 func EstimateAsyncImageQuota(ctx context.Context, token model.Token, request service.AsyncImageRequest, group string) (int, error) {
+	if request.UsesImageLayering() && request.Billing != nil {
+		return request.Billing.Price.QuotaToPreConsume, nil
+	}
 	if request.Billing != nil {
 		return request.Billing.Price.QuotaToPreConsume, nil
 	}
@@ -238,6 +259,9 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 	// A known upstream job has already consumed provider resources. Revoking
 	// submission permissions must not cancel its internal polling or accounting.
 	accepted := task.UpstreamTaskId != "" || request.Completion != nil
+	if !accepted && !service.ImageChannelSupportsLayering(*channel, request) {
+		return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_request", Message: "The selected channel does not support this image layering operation", HTTPStatus: http.StatusBadRequest}
+	}
 	if request.MixedRouting != nil && !accepted && !upscale {
 		if err := validateMixedImageChannelRequest(*channel, request); err != nil {
 			return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 604, InternalCode: "invalid_request", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
@@ -270,6 +294,10 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 	limit := int64(dto.MaxImageN) * cfg.DownloadMaxBytes * 2
 	if extendedResolution {
 		limit = resultCfg.DownloadMaxBytes*2 + 1<<20
+	}
+	if request.UsesImageLayering() {
+		limit = min(int64(dto.MaxImageLayerResults)*resultCfg.DownloadMaxBytes*2+1<<20, 128<<20)
+		request.Platform = "gemini"
 	}
 	writer := &asyncImageResponseWriter{Headers: make(http.Header), Limit: limit}
 	c, _ := gin.CreateTestContext(writer)
@@ -481,7 +509,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		}
 		parsed = imageRequest
 	} else {
-		if request.MixedRouting != nil {
+		if request.MixedRouting != nil && !request.UsesImageLayering() {
 			var err error
 			executionRequest, err = service.NormalizeMixedGeminiImageRequest(request)
 			if err != nil {
@@ -489,6 +517,9 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 			}
 		}
 		referenceCfg.GeminiReferenceMode = service.ImageChannelReferenceTransport(*channel, request.Platform, 0, cfg)
+		if request.UsesImageLayering() && channel.GetSetting().ImageLayering != nil && channel.GetSetting().ImageLayering.Protocol != dto.ImageLayeringYottsuno {
+			referenceCfg.GeminiReferenceMode = "local"
+		}
 		var parts []dto.GeminiPart
 		if !accepted {
 			var err error
@@ -641,6 +672,9 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		request.Billing.Tiered.EstimatedBillingUnit != billingexpr.BillingUnitRequest) {
 		return nil, model.AsyncImageBill{}, errors.New("image upscale task is missing its frozen price")
 	}
+	if request.UsesImageLayering() && (request.Billing == nil || request.Billing.ImageLayerPricing == nil || request.Billing.Tiered == nil || request.Billing.Tiered.EstimatedBillingUnit != billingexpr.BillingUnitRequest) {
+		return nil, model.AsyncImageBill{}, errors.New("layered image task is missing its frozen price")
+	}
 	if request.Billing != nil {
 		price = request.Billing.Price
 		for key, ratio := range request.Billing.Ratios {
@@ -690,7 +724,16 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		dispatched = true
 		return nil
 	}
-	if upscale {
+	if request.UsesImageLayering() {
+		result, err := executeAsyncImageLayering(c, info, &task, request, parsed.(*dto.GeminiChatRequest), limit, upstreamBeforeInvoke)
+		if err != nil {
+			return nil, model.AsyncImageBill{}, err
+		}
+		if _, err := writer.Write(result); err != nil {
+			return nil, model.AsyncImageBill{}, service.AsyncImageTransportFailure(err, task, true, nil)
+		}
+		usage = &dto.Usage{UsageSource: "upstream"}
+	} else if upscale {
 		if err := helper.ModelMappedHelper(c, info, parsed); err != nil {
 			return nil, model.AsyncImageBill{}, err
 		}
@@ -990,7 +1033,7 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 		}
 	}
 	billingBody := nativeBody
-	if request.MixedRouting != nil || upscale {
+	if request.MixedRouting != nil || upscale || request.UsesImageLayering() {
 		billingBody = encodedFacts
 	}
 	completion := service.AsyncImageCompletion{
@@ -1067,6 +1110,10 @@ func executeAsyncImage(ctx context.Context, task model.AsyncImageTask, request s
 // crosses the submission barrier, including after a worker restart.
 func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task model.AsyncImageTask, info *relaycommon.RelayInfo, request service.AsyncImageRequest, completion service.AsyncImageCompletion, cfg service.ImageRuntimeConfig, funding model.ImageFundingSelection, downloadHuahuo huahuoImageDownloader) (*service.AsyncImageOutput, model.AsyncImageBill, error) {
 	c.Request = c.Request.WithContext(ctx)
+	if request.UsesImageLayering() {
+		cfg.ConvertAsyncPNGToJPEG = false
+		cfg.LayeredSVGOutput = request.OutputMode == dto.ImageOutputSVGLayers
+	}
 	if request.Kind == service.AsyncImageKindUpscale {
 		cfg.DownloadMaxPixels = service.UpscaleMaxPixels
 		cfg.ConvertAsyncPNGToJPEG = false
@@ -1111,7 +1158,7 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 	tianyueResult := request.Kind != service.AsyncImageKindUpscale && (info.ChannelType == constant.ChannelTypeTabTab || info.ChannelType == constant.ChannelTypeNewAPI && info.ChannelSetting.TianyueMediaCompatibility)
 	template := upstreamAsyncImageTemplateContext(info, task.UpstreamTaskId)
 	preferUpstream := info.ChannelOtherSettings.PreferUpstreamAsyncResult
-	if preferUpstream && (task.UpstreamTaskId != "" || task.UpstreamSucceededAt > 0) {
+	if preferUpstream && !request.UsesImageLayering() && (task.UpstreamTaskId != "" || task.UpstreamSucceededAt > 0) {
 		reason := "Upstream result does not provide eligible media links"
 		if !service.AsyncImageCanBillWithoutOutputSize(billingRequest, info.TieredBillingSnapshot) {
 			reason = "This image operation or its pricing requires local output validation"
@@ -1201,6 +1248,20 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 			c.Set("async_image_result_source", "upstream")
 			err = nil
 		}
+	} else if request.UsesImageLayering() {
+		download := service.DownloadAsyncImageOutput
+		if profile := info.ChannelSetting.ImageLayering; profile != nil && profile.Protocol == dto.ImageLayeringYottsuno && info.ChannelSetting.Proxy != "" {
+			download = func(ctx context.Context, reference string, cfg service.ImageRuntimeConfig) (service.ImageBytes, error) {
+				return service.DownloadYottsunoLayeringResult(ctx, reference, info, cfg)
+			}
+		}
+		images, err = extractImageOutputs(ctx, completion.Body, "gemini", cfg, dto.MaxImageLayerResults, download)
+		if err == nil {
+			err = service.ValidateLayeredImageResults(request.OutputMode, images)
+		}
+		for i := range images {
+			images[i].SourceURL = ""
+		}
 	} else {
 		images, err = ExtractAsyncImageOutputs(ctx, completion.Body, request.Platform, cfg)
 	}
@@ -1218,6 +1279,12 @@ func finalizeAsyncImageCompletion(ctx context.Context, c *gin.Context, task mode
 		return nil, model.AsyncImageBill{}, &service.AsyncImageFailure{Code: 607, Message: "Upstream usage is missing"}
 	}
 	info.BillingRequestInput = &billingexpr.RequestInput{Body: completion.BillingBody, ImageCount: common.GetPointer(len(images)), EvaluationTime: &completion.EvaluatedAt}
+	if request.UsesImageLayering() {
+		if request.Billing == nil || request.Billing.ImageLayerPricing == nil {
+			return nil, model.AsyncImageBill{}, errors.New("layered image task is missing its frozen pricing inputs")
+		}
+		info.BillingRequestInput.Frozen = request.Billing.ImageLayerPricing
+	}
 	bill, err := service.FixAsyncImageBill(c, task, info, usage, images, billingRequest, funding)
 	if err != nil {
 		if _, dynamic := c.Get(contextKeyUpstreamAsyncImageProfile); dynamic && usage.TotalTokens == 0 && usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.InputTokens == 0 && usage.OutputTokens == 0 {
@@ -1347,13 +1414,13 @@ func buildGeminiAsyncImageParts(ctx context.Context, task model.AsyncImageTask, 
 }
 
 func ExtractAsyncImageOutputs(ctx context.Context, body []byte, platform string, cfg service.ImageRuntimeConfig) ([]service.ImageBytes, error) {
-	return extractImageOutputs(ctx, body, platform, cfg, dto.MaxImageN)
+	return extractImageOutputs(ctx, body, platform, cfg, dto.MaxImageN, service.DownloadAsyncImageOutput)
 }
 
 // ExtractSingleImageOutput validates that the provider supplied one complete preview.
 func ExtractSingleImageOutput(ctx context.Context, body []byte, platform string, cfg service.ImageRuntimeConfig) (service.ImageBytes, error) {
 	cfg.ConvertAsyncPNGToJPEG = false
-	images, err := extractImageOutputs(ctx, body, platform, cfg, 1)
+	images, err := extractImageOutputs(ctx, body, platform, cfg, 1, service.DownloadAsyncImageOutput)
 	if err != nil {
 		return service.ImageBytes{}, err
 	}
@@ -1428,14 +1495,14 @@ func imageOutputReferences(body []byte, platform string, maxImages int) ([]strin
 	return references, nil
 }
 
-func extractImageOutputs(ctx context.Context, body []byte, platform string, cfg service.ImageRuntimeConfig, maxImages int) ([]service.ImageBytes, error) {
+func extractImageOutputs(ctx context.Context, body []byte, platform string, cfg service.ImageRuntimeConfig, maxImages int, download func(context.Context, string, service.ImageRuntimeConfig) (service.ImageBytes, error)) ([]service.ImageBytes, error) {
 	references, err := imageOutputReferences(body, platform, maxImages)
 	if err != nil {
 		return nil, err
 	}
 	images := make([]service.ImageBytes, 0, len(references))
 	for _, reference := range references {
-		image, err := service.DownloadAsyncImageOutput(ctx, reference, cfg)
+		image, err := download(ctx, reference, cfg)
 		if err != nil {
 			return nil, err
 		}

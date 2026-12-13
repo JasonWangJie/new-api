@@ -36,6 +36,14 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
+	if info.GeminiImageLayeringMode != "" {
+		count, err := service.GeminiLayeringOutputCount(c.Request.Context(), info, &geminiResponse)
+		if err != nil {
+			// The provider has already generated the output. A retry could bill it again.
+			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		info.UpdateImageCount(int64(count))
+	}
 	countGeminiBillableFunctionCalls(info, &geminiResponse)
 
 	if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {

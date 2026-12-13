@@ -79,6 +79,12 @@ export type Channel = z.infer<typeof channelSchema>
 // Channel Settings Types
 // ============================================================================
 
+interface ImageLayeringCapability {
+  text_to_image?: string[]
+  image_to_image?: string[]
+  layer_counts?: number[]
+}
+
 export interface ChannelSettings {
   task_plugin_key?: string
   task_plugin_model_source_url?: string
@@ -98,6 +104,12 @@ export interface ChannelSettings {
     | 'passthrough_fallback_local'
   video_reference_transport_mode?: 'passthrough' | 'inline'
   image_resolution_model_mapping?: Record<string, Record<string, string>>
+  image_layering?: {
+    protocol: 'yottsuno' | 'yy2img' | 'yali'
+    sync_upstream?: boolean
+    layers?: ImageLayeringCapability
+    svg_layers?: ImageLayeringCapability
+  }
   image_extended_resolutions?: Record<
     string,
     {

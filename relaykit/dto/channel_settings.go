@@ -34,6 +34,7 @@ type ChannelSettings struct {
 	// images only. A configured model cannot use a tier absent from its map.
 	ImageResolutionModelMapping ImageResolutionModelMapping        `json:"image_resolution_model_mapping,omitempty"`
 	ImageExtendedResolutions    map[string]ImageExtendedResolution `json:"image_extended_resolutions,omitempty"`
+	ImageLayering               *ImageLayeringConfig               `json:"image_layering,omitempty"`
 	// VideoResolutionModelMapping selects the final upstream model for a public
 	// model and exact mixed asynchronous video resolution.
 	VideoResolutionModelMapping VideoResolutionModelMapping `json:"video_resolution_model_mapping,omitempty"`
@@ -162,6 +163,11 @@ func VideoResolutionMappingTiers() []string {
 func (s *ChannelSettings) ValidateImageGeneration() error {
 	if s == nil {
 		return nil
+	}
+	if s.ImageLayering != nil {
+		if err := s.ImageLayering.Validate(); err != nil {
+			return err
+		}
 	}
 	for source, targets := range s.ImageResolutionModelMapping {
 		if len(targets) == 0 {

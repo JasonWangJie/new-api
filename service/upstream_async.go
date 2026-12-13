@@ -361,11 +361,20 @@ func PollUpstreamAsync(ctx context.Context, baseURL, proxy string, profile *rela
 }
 
 func ReadUpstreamAsyncResponse(response *http.Response, limit int64) ([]byte, error) {
+	if limit <= 0 || limit > maxUpstreamAsyncResponseBytes {
+		limit = maxUpstreamAsyncResponseBytes
+	}
+	return ReadBoundedUpstreamAsyncJSON(response, limit)
+}
+
+// ReadBoundedUpstreamAsyncJSON also serves native image replies that embed
+// the actual files in JSON rather than returning a small receipt or URL list.
+func ReadBoundedUpstreamAsyncJSON(response *http.Response, limit int64) ([]byte, error) {
 	if response == nil || response.Body == nil {
 		return nil, errors.New("upstream async response is missing")
 	}
-	if limit <= 0 || limit > maxUpstreamAsyncResponseBytes {
-		limit = maxUpstreamAsyncResponseBytes
+	if limit <= 0 || response.ContentLength > limit {
+		return nil, errors.New("upstream async response exceeds the byte limit")
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {

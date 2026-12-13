@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/xml"
 	"io"
@@ -16,7 +17,7 @@ import (
 
 const svgNamespace = "http://www.w3.org/2000/svg"
 
-// SVG outputs allow inline JPEGs and exclude scripting, animation,
+// SVG outputs allow inline JPEGs and static PNGs and exclude scripting, animation,
 // embedded documents, network resources and arbitrary CSS.
 var svgOutputElements = strings.Fields(`svg g defs symbol use image title desc path rect circle ellipse line polyline polygon
 	text tspan textPath linearGradient radialGradient stop pattern clipPath mask marker
@@ -45,7 +46,7 @@ var svgOutputAttributes = strings.Fields(`id class version width height viewBox 
 var svgOutputCSSProperties = strings.Fields(`fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap
 	stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset opacity color clip-rule clip-path mask filter
 	color-interpolation color-interpolation-filters display visibility overflow vector-effect paint-order shape-rendering
-	text-rendering image-rendering font-family font-size font-weight font-style font-variant font-stretch font-kerning
+	text-rendering image-rendering mix-blend-mode font-family font-size font-weight font-style font-variant font-stretch font-kerning
 	text-anchor dominant-baseline alignment-baseline baseline-shift letter-spacing word-spacing text-decoration
 	stop-color stop-opacity flood-color flood-opacity lighting-color marker-start marker-mid marker-end transform transform-origin`)
 
@@ -67,7 +68,7 @@ func validateSVGOutput(data []byte, maxPixels int64) (ImageBytes, error) {
 	var nodes []svgOutputNode
 	var stack []int
 	ids := make(map[string]int)
-	var width, height int
+	var width, height, rasterLayers int
 	remainingPixels := maxPixels
 	rootClosed, declarationSeen := false, false
 	styleNode := -1
@@ -110,7 +111,7 @@ func validateSVGOutput(data []byte, maxPixels int64) (ImageBytes, error) {
 			for _, attr := range token.Attr {
 				isHref := attr.Name.Local == "href" && (attr.Name.Space == "" || attr.Name.Space == "http://www.w3.org/1999/xlink")
 				isImageHref := isHref && token.Name.Local == "image"
-				// Inline JPEGs are bounded by the whole SVG byte limit.
+				// Embedded rasters are bounded by the whole SVG byte limit.
 				if seenAttrs[attr.Name] || (len(attr.Value) > 1<<20 && !isImageHref) {
 					return ImageBytes{}, newImageValidationError("invalid or oversized SVG attribute")
 				}
@@ -128,7 +129,7 @@ func validateSVGOutput(data []byte, maxPixels int64) (ImageBytes, error) {
 					if imageHrefSeen {
 						return ImageBytes{}, newImageValidationError("SVG image has multiple href attributes")
 					}
-					pixels, err := validateSVGEmbeddedJPEG(attr.Value, remainingPixels)
+					pixels, err := validateSVGEmbeddedRaster(attr.Value, remainingPixels)
 					if err != nil {
 						return ImageBytes{}, err
 					}
@@ -145,6 +146,10 @@ func validateSVGOutput(data []byte, maxPixels int64) (ImageBytes, error) {
 				}
 				if attr.Name.Space != "" {
 					return ImageBytes{}, newImageValidationError("unsupported SVG attribute namespace")
+				}
+				if attr.Name.Local == "pointer-events" && attr.Value == "none" {
+					// Generated layer groups may opt out of hit testing.
+					continue
 				}
 				if attr.Name.Local == "style" {
 					refs, err := validateSVGStyleDeclarations(attr.Value)
@@ -192,7 +197,10 @@ func validateSVGOutput(data []byte, maxPixels int64) (ImageBytes, error) {
 				remainingPixels -= canvasPixels
 			}
 			if token.Name.Local == "image" && !imageHrefSeen {
-				return ImageBytes{}, newImageValidationError("SVG image requires an embedded JPEG")
+				return ImageBytes{}, newImageValidationError("SVG image requires an embedded JPEG or static PNG")
+			}
+			if imageHrefSeen {
+				rasterLayers++
 			}
 			if token.Name.Local == "style" {
 				styleNode = index
@@ -249,26 +257,38 @@ func validateSVGOutput(data []byte, maxPixels int64) (ImageBytes, error) {
 		return ImageBytes{}, err
 	}
 	sum := sha256.Sum256(data)
-	return ImageBytes{Data: data, ContentType: "image/svg+xml", Checksum: hex.EncodeToString(sum[:]), Width: width, Height: height}, nil
+	return ImageBytes{Data: data, ContentType: "image/svg+xml", Checksum: hex.EncodeToString(sum[:]), Width: width, Height: height, svgRasterLayers: rasterLayers}, nil
 }
 
-func validateSVGEmbeddedJPEG(href string, maxPixels int64) (int64, error) {
-	encoded, ok := strings.CutPrefix(href, "data:image/jpeg;base64,")
-	if !ok {
-		return 0, newImageValidationError("SVG image requires an embedded Base64 JPEG")
+func validateSVGEmbeddedRaster(href string, maxPixels int64) (int64, error) {
+	metadata, encoded, ok := strings.Cut(href, ",")
+	if !ok || metadata != "data:image/jpeg;base64" && metadata != "data:image/png;base64" {
+		return 0, newImageValidationError("SVG image requires an embedded Base64 JPEG or static PNG")
 	}
+	mimeType := strings.TrimSuffix(strings.TrimPrefix(metadata, "data:"), ";base64")
 	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil {
-		return 0, newImageValidationError("invalid SVG JPEG base64")
+		return 0, newImageValidationError("invalid SVG image base64")
 	}
-	raster, err := ValidateImageBytes(data, "image/jpeg", int64(len(data)), maxPixels)
+	raster, err := ValidateImageBytes(data, mimeType, int64(len(data)), maxPixels)
 	if err != nil {
 		return 0, err
 	}
 	// The original SVG retains the URI, including any suffix the raster
-	// validator would normally trim from a standalone JPEG.
+	// validator would normally trim from a standalone image.
 	if len(raster.Data) != len(data) {
-		return 0, newImageValidationError("embedded SVG JPEG has trailing data")
+		return 0, newImageValidationError("embedded SVG image has trailing data")
+	}
+	if mimeType == "image/png" {
+		// The raster validator already checked all chunk bounds. Go decodes the
+		// default APNG frame as PNG, so reject animation chunks before delivery.
+		for offset := len(pngSignature); offset+12 <= len(data); {
+			switch string(data[offset+4 : offset+8]) {
+			case "acTL", "fcTL", "fdAT":
+				return 0, newImageValidationError("embedded SVG PNG must be static")
+			}
+			offset += 12 + int(binary.BigEndian.Uint32(data[offset:offset+4]))
+		}
 	}
 	return int64(raster.Width) * int64(raster.Height), nil
 }

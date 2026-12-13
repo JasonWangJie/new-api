@@ -23,6 +23,8 @@ type ImageRuntimeConfig struct {
 	AsyncEnabled                   bool   `json:"async_enabled"`
 	AutoArchive                    bool   `json:"auto_archive_to_library"`
 	ConvertAsyncPNGToJPEG          bool   `json:"convert_async_png_to_jpeg"`
+	BillAsyncSVGPreview            bool   `json:"bill_async_svg_preview"`
+	LayeredSVGOutput               bool   `json:"-"`
 	Workers                        int    `json:"worker_concurrency"`
 	WorkerLease                    int    `json:"worker_lease_seconds"`
 	RecoveryInterval               int    `json:"recovery_interval_seconds"`
@@ -352,6 +354,7 @@ func ResolveAsyncImagePolicy(ctx context.Context, token model.Token, request Asy
 	var bestCatalog []ImageModelCapability
 	var priority int64
 	referenceCount := request.ReferenceImageCount()
+	bestSupportsLayering := false
 	bestSupportsReferenceCount := false
 	found := false
 	resolution := AsyncImageRoutingResolution(request)
@@ -391,11 +394,19 @@ func ResolveAsyncImagePolicy(ctx context.Context, token model.Token, request Asy
 				if (capability.Provider == constant.HuahuoImagePluginKey || channel.Type == constant.ChannelTypeNewAPI && channel.GetSetting().TianyueMediaCompatibility) && !MixedImageChannelRequestSupported(channel, request) {
 					continue
 				}
+				// Prefer a policy that can perform the requested layering before
+				// comparing channel priority. Keep the ordinary candidate when no
+				// compatible policy exists so admission can return its usual 400.
+				supportsLayering := ImageChannelSupportsLayering(channel, request)
+				if bestSupportsLayering && !supportsLayering {
+					continue
+				}
 				supportsReferenceCount := imageChannelSupportsReferenceCount(channel, referenceCount)
-				if !found ||
+				if !found || supportsLayering != bestSupportsLayering ||
 					(supportsReferenceCount && !bestSupportsReferenceCount) ||
 					(supportsReferenceCount == bestSupportsReferenceCount && channel.GetPriority() > priority) {
 					best, bestCatalog, priority, found = policy, catalog, channel.GetPriority(), true
+					bestSupportsLayering = supportsLayering
 					bestSupportsReferenceCount = supportsReferenceCount
 					best.AsyncProvider = provider
 				}

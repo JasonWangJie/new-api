@@ -34,6 +34,7 @@ const runtime = {
   async_enabled: true,
   mixed_timeout_retry_enabled: false,
   convert_async_png_to_jpeg: false,
+  bill_async_svg_preview: false,
   failed_request_retention_hours: 24,
   account_cooldown_seconds: 60,
   supplier_retry_capacity: 10,
@@ -93,43 +94,47 @@ const runtime = {
   library_submission_per_minute: 10,
 }
 
-test('saves and disables PNG conversion from the image runtime switch', async () => {
-  const { convert_async_png_to_jpeg: _, ...legacyRuntime } = runtime
-  const enabledRuntime = { ...runtime, convert_async_png_to_jpeg: true }
-  vi.mocked(imageRequest)
-    .mockResolvedValueOnce({ ...enabledRuntime, revision: 1 })
-    .mockResolvedValueOnce({ ...runtime, revision: 2 })
-  const onSuccess = vi.fn().mockResolvedValue(undefined)
-  render(<ImageRuntimeForm initial={legacyRuntime} onSuccess={onSuccess} />)
+test.each([
+  ['convert_async_png_to_jpeg', 'Convert async PNG results to JPEG'],
+  ['bill_async_svg_preview', 'Bill async SVG previews'],
+] as const)(
+  'saves and disables %s from the image runtime switch',
+  async (field, label) => {
+    const { [field]: _, ...legacyRuntime } = runtime
+    const enabledRuntime = { ...runtime, [field]: true }
+    vi.mocked(imageRequest)
+      .mockResolvedValueOnce({ ...enabledRuntime, revision: 1 })
+      .mockResolvedValueOnce({ ...runtime, revision: 2 })
+    const onSuccess = vi.fn().mockResolvedValue(undefined)
+    render(<ImageRuntimeForm initial={legacyRuntime} onSuccess={onSuccess} />)
 
-  const user = userEvent.setup()
-  const conversion = screen.getByRole('switch', {
-    name: 'Convert async PNG results to JPEG',
-  })
-  const save = screen.getByRole('button', { name: 'Save' })
-  expect(conversion).not.toBeChecked()
+    const user = userEvent.setup()
+    const conversion = screen.getByRole('switch', { name: label })
+    const save = screen.getByRole('button', { name: 'Save' })
+    expect(conversion).not.toBeChecked()
 
-  conversion.focus()
-  await user.keyboard('[Space]')
-  expect(conversion).toBeChecked()
-  await user.click(save)
-  await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1))
-  expect(imageRequest).toHaveBeenLastCalledWith(
-    '/api/option/images/runtime',
-    'PUT',
-    enabledRuntime
-  )
+    conversion.focus()
+    await user.keyboard('[Space]')
+    expect(conversion).toBeChecked()
+    await user.click(save)
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1))
+    expect(imageRequest).toHaveBeenLastCalledWith(
+      '/api/option/images/runtime',
+      'PUT',
+      enabledRuntime
+    )
 
-  await user.click(conversion)
-  expect(conversion).not.toBeChecked()
-  await user.click(save)
-  await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(2))
-  expect(imageRequest).toHaveBeenLastCalledWith(
-    '/api/option/images/runtime',
-    'PUT',
-    { ...runtime, revision: 1 }
-  )
-})
+    await user.click(conversion)
+    expect(conversion).not.toBeChecked()
+    await user.click(save)
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(2))
+    expect(imageRequest).toHaveBeenLastCalledWith(
+      '/api/option/images/runtime',
+      'PUT',
+      { ...runtime, revision: 1 }
+    )
+  }
+)
 
 test('keeps an image configuration draft on conflict and reloads only when requested', async () => {
   const conflict = Object.assign(new Error('stale configuration'), {

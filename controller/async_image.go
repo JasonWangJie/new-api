@@ -19,9 +19,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -371,7 +373,17 @@ func queryAsyncImage(c *gin.Context, upscale bool) {
 		return
 	}
 	if task.ResultsAvailable() {
-		if canvas {
+		var outputMode string
+		if task.Model == dto.Banana3ImageModel {
+			var bill model.AsyncImageBill
+			if err := model.DB.WithContext(ctx).Select("snapshot").Where("task_id = ?", task.TaskId).Take(&bill).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				AsyncImagePublicError(c, 503, "storage_unavailable", "Image result metadata is unavailable")
+				return
+			}
+			outputMode = gjson.Get(bill.Snapshot, "output_mode").String()
+		}
+		layered := outputMode == dto.ImageOutputLayers || outputMode == dto.ImageOutputSVGLayers
+		if canvas && !layered {
 			data := make([]gin.H, 0, task.ResultCount)
 			for index := range task.ResultCount {
 				data = append(data, gin.H{"url": service.CanvasContentPath("images", task.TaskId, strconv.Itoa(index))})
@@ -410,12 +422,28 @@ func queryAsyncImage(c *gin.Context, upscale bool) {
 				AsyncImagePublicError(c, 503, "storage_unavailable", "Image object is unavailable")
 				return
 			}
-			link, err := service.ImageResultFileURL(ctx, object, AsyncImageGatewayBase())
+			var link string
+			var err error
+			if canvas {
+				link = service.CanvasContentPath("images", task.TaskId, strconv.Itoa(result.ImageIndex))
+			} else {
+				link, err = service.ImageResultFileURL(ctx, object, AsyncImageGatewayBase())
+			}
 			if err != nil {
 				AsyncImagePublicError(c, 503, "storage_unavailable", "Image file is unavailable")
 				return
 			}
 			item := gin.H{"url": link}
+			if layered {
+				item["mime_type"] = object.ContentType
+				if outputMode == dto.ImageOutputSVGLayers {
+					role := "preview"
+					if object.ContentType == "image/svg+xml" {
+						role = "svg"
+					}
+					item["role"] = role
+				}
+			}
 			if upscale {
 				item["width"], item["height"] = object.Width, object.Height
 			}

@@ -6460,7 +6460,7 @@ func TestAsyncImageGIFFrameCompatibility(t *testing.T) {
 	})
 }
 
-func TestAsyncImageSVGEmbeddedJPEG(t *testing.T) {
+func TestAsyncImageSVGEmbeddedRaster(t *testing.T) {
 	var encoded bytes.Buffer
 	require.NoError(t, jpeg.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 3, 2)), nil))
 	jpegData := encoded.Bytes()
@@ -6476,6 +6476,15 @@ func TestAsyncImageSVGEmbeddedJPEG(t *testing.T) {
 	const imageStart = `<image width="3" height="2" `
 	const imageEnd = `"/>`
 	imageElement := imageStart + `href="` + href + imageEnd
+	pngData := asyncImageBytesFixture(t).Data
+	const pngURI = "data:image/png;base64,"
+	staticPNG := imageStart + `href="` + pngURI + base64.StdEncoding.EncodeToString(pngData) + imageEnd
+	animationChunk := binary.BigEndian.AppendUint32([]byte("acTL"), 1)
+	animationChunk = binary.BigEndian.AppendUint32(animationChunk, 0)
+	animation := binary.BigEndian.AppendUint32(bytes.Clone(pngData[:33]), 8)
+	animation = append(animation, animationChunk...)
+	animation = binary.BigEndian.AppendUint32(animation, crc32.ChecksumIEEE(animationChunk))
+	animation = append(animation, pngData[33:]...)
 
 	for _, tc := range []struct {
 		name, elements string
@@ -6484,6 +6493,8 @@ func TestAsyncImageSVGEmbeddedJPEG(t *testing.T) {
 		{"href", imageElement, 12},
 		{"large xlink href", imageStart + `xlink:href="` + largeHref + imageEnd, 12},
 		{"multiple images at budget", imageElement + imageElement, 18},
+		{"static PNG with alpha", staticPNG, 12},
+		{"mixed rasters at budget", imageElement + staticPNG, 18},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			document := []byte(svgStart + tc.elements + "</svg>")
@@ -6508,6 +6519,9 @@ func TestAsyncImageSVGEmbeddedJPEG(t *testing.T) {
 		{"external resource", imageStart + `href="https://example.com/image.jpg` + imageEnd, 100},
 		{"nested SVG", imageStart + `href="data:image/svg+xml;base64,PHN2Zy8+` + imageEnd, 100},
 		{"non-JPEG bytes", imageStart + `href="` + jpegURI + base64.StdEncoding.EncodeToString(asyncImageBytesFixture(t).Data) + imageEnd, 100},
+		{"PNG with incorrect MIME", imageStart + `href="` + pngURI + base64.StdEncoding.EncodeToString(jpegData) + imageEnd, 100},
+		{"PNG trailing data", imageStart + `href="` + pngURI + base64.StdEncoding.EncodeToString(append(bytes.Clone(pngData), 'x')) + imageEnd, 100},
+		{"PNG animation", imageStart + `href="` + pngURI + base64.StdEncoding.EncodeToString(animation) + imageEnd, 100},
 		{"invalid base64", imageStart + `href="` + jpegURI + "invalid!" + imageEnd, 100},
 		{"truncated JPEG", imageStart + `href="` + jpegURI + base64.StdEncoding.EncodeToString(jpegData[:len(jpegData)-2]) + imageEnd, 100},
 		{"JPEG trailing data", imageStart + `href="` + jpegURI + base64.StdEncoding.EncodeToString(append(bytes.Clone(jpegData), 'x')) + imageEnd, 100},

@@ -255,6 +255,60 @@ curl --fail-with-body "$BASE_URL/v1/images/upscales_async/$TASK_ID" \
 
 按成品像素档计费时，上传文件按校验后的原图尺寸和倍率估算成品像素并预扣。提交直链且成品尺寸未知时，预扣按该模型四档中最高的配置价计算。成功交付后按适用档位结算并调整差额，确认失败后释放预扣。受理时锁定价格和分组倍率。执行或账务等待核对时，以原任务的 `billing_status` 为准。
 
+### 4.6 Banana 3 图片拆层与分层 SVG
+
+`gemini-nano-banana-3` 可在现有 `POST /v1/images/generations_async` 或 `POST /v1/images/edits_async` 上使用以下可选参数。JSON 和 multipart 使用同名字段，编辑仍须提供参考图。其他模型、旧版提交入口和普通生图沿用各自现有规则。
+
+| 字段 | 类型 | 默认和适用范围 |
+| --- | --- | --- |
+| `output_mode` | string | `standard` 为默认；`layers` 返回独立图片图层；`svg_layers` 返回一个分层 SVG 和一张预览图。 |
+| `layer_count` | integer | 仅 `layers` 可用，范围 2–8，默认 4，含背景，属于目标张数。实际返回张数及可选层数取决于已开通的能力。 |
+
+拆层要求 `n=1`，最多一张参考图。本站在当前 API Key 授权的渠道池中，按请求的拆层模式、生成或编辑、分辨率以及适用的目标张数自动选路。拆层模式遇到 `mask`、`output_format`、`background`、`layer`、`max_layers`、`layer_max_count` 或 `task` 等冲突字段时返回 HTTP 400。
+
+不传 `resolution` 时默认 `1K`。SVG 可请求 `1K`、`2K` 或 `4K`，具体取决于可用通道。有些通道仅支持原生 `2K` 分层 SVG，建议显式传 `"resolution":"2K"`。SVG 传 `layer_count`、指定 `8K` 或当前 API Key 没有满足请求的可用能力时均返回 HTTP 400。PNG 拆层的分辨率和目标张数也受可用能力限制。有参考图时建议传与原图接近的 `aspect_ratio`。
+
+以下示例通过 `POST /v1/images/edits_async` 以一张参考图拆分图片图层。
+
+```json
+{
+  "model": "gemini-nano-banana-3",
+  "prompt": "保持构图，将背景、主体和前景分成对齐的独立图层",
+  "image": "https://cdn.example/source.jpg",
+  "resolution": "2K",
+  "aspect_ratio": "3:2",
+  "output_mode": "layers",
+  "layer_count": 4
+}
+```
+
+以下示例通过 `POST /v1/images/generations_async` 生成分层 SVG。参考图编辑可以在 `/v1/images/edits_async` 使用同一模式并提供一张参考图。multipart 提交把 `output_mode`、`layer_count` 等参数作为同名表单字段发送，SVG 请求省略 `layer_count`。
+
+```json
+{
+  "model": "gemini-nano-banana-3",
+  "prompt": "生成一张带可编辑标题的分层山景海报",
+  "resolution": "2K",
+  "aspect_ratio": "3:2",
+  "output_mode": "svg_layers"
+}
+```
+
+用提交时的 API Key 轮询返回的 `query_url`。任务状态为 `succeeded` 时，`data[]` 中的每个拆层成品都有 `url` 和 `mime_type`。SVG 模式用 `role` 区分工程文件和预览图，请按角色查找，响应顺序以实际成品为准。
+
+```json
+{
+  "data": [
+    { "url": "https://cdn.example/layers.svg", "mime_type": "image/svg+xml", "role": "svg" },
+    { "url": "https://cdn.example/preview.png", "mime_type": "image/png", "role": "preview" }
+  ]
+}
+```
+
+图片图层可能包含 JPEG 背景图，透明层保留 PNG 格式。分层会重绘局部内容，叠加后可能与参考图存在差异。PNG 拆层按实际交付的有效图片数结算，背景计一张。SVG 按工程文件实际内嵌的光栅图层数整单结算，矢量文字和重复的图层引用免费。PNG 预览默认免费；站点启用预览计费时，预览按同一单价增加一个计费单位。
+
+两种拆层模式按最多 8 个图层预留额度；启用 SVG 预览计费时最多预留 9 个计费单位。任务按实际交付结算并释放差额。所选模式缺少按数量定价时，提交返回 HTTP 400。
+
 ## 5. 异步视频
 
 ### 5.1 参数与素材格式

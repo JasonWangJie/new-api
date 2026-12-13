@@ -23,6 +23,9 @@ import (
 
 type MediaBillingSnapshot struct {
 	ImageQuotaBeforeGroup float64
+	ImageLayerPricing     *billingexpr.RequestSnapshot `json:"image_layer_pricing,omitempty"`
+	ImageSVGPerLayer      bool                         `json:"image_svg_per_layer,omitempty"`
+	ImageSVGPreviewBilled bool                         `json:"image_svg_preview_billed,omitempty"`
 	Price                 types.PriceData
 	Ratios                map[string]float64
 	Tiered                *billingexpr.BillingSnapshot

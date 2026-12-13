@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 
@@ -1099,6 +1100,9 @@ func (channel *Channel) ValidateSettings() error {
 	}
 	if err := channelParams.ValidateImageGeneration(); err != nil {
 		return err
+	}
+	if channelParams.ImageLayering != nil && (channel.Type != constant.ChannelTypeGemini || !slices.Contains(channel.GetModels(), dto.Banana3ImageModel)) {
+		return fmt.Errorf("image_layering requires a Gemini channel with %s", dto.Banana3ImageModel)
 	}
 	switch channelParams.VideoReferenceTransportMode {
 	case "", "passthrough":

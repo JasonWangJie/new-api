@@ -1208,7 +1208,7 @@ func eligibleImageChannels(ctx context.Context, policy model.ImageGroupPolicy, r
 		if request.RetestChannelID > 0 && channel.Id != request.RetestChannelID {
 			return true
 		}
-		if !ImageUpscaleChannelSupportsInput(channel, request) || !ImageChannelSupportsResolution(channel, request.Model, AsyncImageRoutingResolution(request), request.Kind) {
+		if !ImageChannelSupportsLayering(channel, request) || !ImageUpscaleChannelSupportsInput(channel, request) || !ImageChannelSupportsResolution(channel, request.Model, AsyncImageRoutingResolution(request), request.Kind) {
 			return true
 		}
 		capability := ImageChannelCapability(channel, request.Model)
@@ -1793,7 +1793,7 @@ func ValidateAsyncImageEligibility(ctx context.Context, token model.Token, reque
 		}
 	}
 	channels = slices.DeleteFunc(channels, func(ch model.Channel) bool {
-		if !ImageUpscaleChannelSupportsInput(ch, request) || !ImageChannelSupportsResolution(ch, request.Model, resolution, request.Kind) {
+		if !ImageChannelSupportsLayering(ch, request) || !ImageUpscaleChannelSupportsInput(ch, request) || !ImageChannelSupportsResolution(ch, request.Model, resolution, request.Kind) {
 			return true
 		}
 		capability := ImageChannelCapability(ch, request.Model)
@@ -1806,6 +1806,9 @@ func ValidateAsyncImageEligibility(ctx context.Context, token model.Token, reque
 		return !ImageCapabilitySupportsRequest(capability, request)
 	})
 	if len(channels) == 0 {
+		if request.UsesImageLayering() {
+			return invalid("no eligible channel supports the requested output_mode, layer_count and resolution")
+		}
 		if dto.IsExtendedImageResolution(resolution) {
 			return invalid("unsupported_image_dimensions: no eligible channel supports the requested resolution and image operation")
 		}
@@ -1819,6 +1822,9 @@ func ValidateAsyncImageEligibility(ctx context.Context, token model.Token, reque
 	}
 	amount, err := EstimateAsyncImageQuotaFunc(ctx, token, request, policy.Group)
 	if err != nil || amount < 0 || amount > common.MaxQuota {
+		if request.UsesImageLayering() {
+			return invalid("pricing_unavailable: configure a price for the requested image output_mode")
+		}
 		return policy, model.ImageFundingSelection{}, errors.New("async image pricing could not be evaluated")
 	}
 	if request.Reservation != nil {

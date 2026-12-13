@@ -216,6 +216,11 @@ const RUNTIME_FIELD_REFERENCES: readonly RuntimeFieldReference[] = [
       'Save eligible opaque PNG results as JPEG at quality 90 when smaller. Applies to async generation and editing without a fixed output format.',
   },
   {
+    key: 'bill_async_svg_preview',
+    description:
+      'Count the preview as one additional unit at the SVG layer price. Applies to new async SVG tasks after saving.',
+  },
+  {
     key: 'worker_concurrency',
     description: 'Number of asynchronous task workers running on this node.',
   },
@@ -568,6 +573,7 @@ export function ImageRuntimeForm({
   const [values, setValues] = useState<ImageConfiguration['runtime']>(() => ({
     mixed_timeout_retry_enabled: false,
     convert_async_png_to_jpeg: false,
+    bill_async_svg_preview: false,
     ...initial,
     failed_request_retention_hours: FAILED_REQUEST_RETENTION_HOURS,
   }))
@@ -670,6 +676,22 @@ export function ImageRuntimeForm({
           label={t('Convert async PNG results to JPEG')}
           description={t(
             'Save eligible opaque PNG results as JPEG at quality 90 when smaller. Applies to async generation and editing without a fixed output format.'
+          )}
+          disabled={busy}
+        />
+        <SettingsSwitchField
+          controlId='bill_async_svg_preview'
+          checked={values.bill_async_svg_preview === true}
+          onCheckedChange={(checked) => {
+            setValues((previous) => ({
+              ...previous,
+              bill_async_svg_preview: checked,
+            }))
+            setAdvanced('')
+          }}
+          label={t('Bill async SVG previews')}
+          description={t(
+            'Count the preview as one additional unit at the SVG layer price. Applies to new async SVG tasks after saving.'
           )}
           disabled={busy}
         />

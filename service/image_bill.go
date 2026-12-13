@@ -53,10 +53,41 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 	// extension flag, including frozen channel overrides. Refresh only quantity;
 	// mixed routing continues using its public price rather than provider surcharges.
 	promptExtend := info.PriceData.OtherRatios()["prompt_extend"] == common.ZImagePromptExtendMultiplier
-	if err := EstimateImageBillingForRequest(info, count, promptExtend); err != nil {
-		return model.AsyncImageBill{}, err
+	if requestFacts.UsesImageLayering() {
+		if info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.EstimatedBillingUnit != billingexpr.BillingUnitRequest {
+			return model.AsyncImageBill{}, errors.New("layered image task is missing its frozen price")
+		}
+	} else {
+		if err := EstimateImageBillingForRequest(info, count, promptExtend); err != nil {
+			return model.AsyncImageBill{}, err
+		}
 	}
-	info.BillingImageCount = &count
+	units := count
+	svgPerLayer := requestFacts.OutputMode == dto.ImageOutputSVGLayers && requestFacts.Billing != nil && requestFacts.Billing.ImageSVGPerLayer
+	svgLayers, billSVGPreview := 0, false
+	if requestFacts.OutputMode == dto.ImageOutputSVGLayers {
+		units = 1
+		if svgPerLayer {
+			if err := ValidateLayeredImageResults(dto.ImageOutputSVGLayers, images); err != nil {
+				return model.AsyncImageBill{}, err
+			}
+			for _, image := range images {
+				if image.ContentType == "image/svg+xml" {
+					svgLayers = image.svgRasterLayers
+					break
+				}
+			}
+			if svgLayers < 1 || svgLayers > dto.MaxImageLayerResults {
+				return model.AsyncImageBill{}, fmt.Errorf("upstream SVG must embed between 1 and %d raster layers", dto.MaxImageLayerResults)
+			}
+			units = svgLayers
+			billSVGPreview = requestFacts.Billing.ImageSVGPreviewBilled
+			if billSVGPreview {
+				units++
+			}
+		}
+	}
+	info.BillingImageCount = &units
 	billingUsage := effectiveBillingUsage(usage)
 	if billingUsage == nil {
 		return model.AsyncImageBill{}, errors.New("image billing usage is missing")
@@ -84,7 +115,7 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 		if info.BillingRequestInput != nil {
 			request = *info.BillingRequestInput
 		}
-		request.ImageCount = &count
+		request.ImageCount = &units
 		pixelPricing := upscale && billing_setting.ImageUpscaleUsesOutputPixels(snapshot.ExprString)
 		if pixelPricing {
 			if _, ok := specifications[0]["output_pixels"]; !ok {
@@ -97,6 +128,11 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 			request.Body = body
 		}
 		params := BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, billingexpr.UsedVarsByHash(snapshot.ExprString, snapshot.ExprHash))
+		if requestFacts.UsesImageLayering() {
+			// Select the same fixed-price tier used for the hold. Usage from
+			// asynchronous suppliers is optional and does not set the price.
+			params = billingexpr.TokenParams{P: float64(snapshot.EstimatedPromptTokens), C: float64(snapshot.EstimatedCompletionTokens), Len: float64(snapshot.EstimatedPromptTokens)}
+		}
 		result, err := billingexpr.ComputeTieredQuotaWithRequest(snapshot, params, request)
 		if err != nil {
 			return model.AsyncImageBill{}, err
@@ -113,7 +149,11 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 				return model.AsyncImageBill{}, errors.New("image upscale settlement does not match its frozen price")
 			}
 		}
-		if result.ImageCount != nil && result.BillingUnit == billingexpr.BillingUnitRequest {
+		if requestFacts.UsesImageLayering() {
+			if result.BillingUnit != billingexpr.BillingUnitRequest || result.Clamp != nil || result.ActualQuotaAfterGroup > info.PriceData.QuotaToPreConsume {
+				return model.AsyncImageBill{}, errors.New("layered image settlement exceeds its frozen price or uses the wrong billing unit")
+			}
+		} else if result.ImageCount != nil && result.BillingUnit == billingexpr.BillingUnitRequest {
 			// Evaluate image-count expressions against each actual specification.
 			// Uniform explicit aliases keep the requested tier, while mixed auto
 			// outputs are summed individually rather than using their largest tier.
@@ -168,6 +208,15 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 	other := GenerateTextOtherInfo(c, info, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, info.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	other.SetPublic("async_image", true)
 	other.SetPublic("image_count", count)
+	if requestFacts.UsesImageLayering() {
+		other.SetPublic("output_mode", requestFacts.OutputMode)
+		other.SetPublic("billing_quantity", units)
+	}
+	if svgPerLayer {
+		other.SetPublic("svg_layer_count", svgLayers)
+		other.SetPublic("svg_preview_billed", billSVGPreview)
+		other.SetPublic("result_count", count)
+	}
 	other.SetPublic("image_billing_specifications", specifications)
 	content := fmt.Sprintf("异步图片生成，数量 %d", count)
 	if upscale {
@@ -187,7 +236,11 @@ func FixAsyncImageBill(c *gin.Context, task model.AsyncImageTask, info *relaycom
 		InjectTieredBillingInfo(other, info, tieredResult)
 	}
 	attachQuotaSaturation(c, info, other)
-	priceSnapshot, err := common.Marshal(map[string]any{"price": info.PriceData, "other_ratios": info.PriceData.OtherRatios(), "expression": info.TieredBillingSnapshot, "actual": tieredResult, "per_image": perImageResults, "specifications": specifications, "image_count": count, "quota_per_unit": common.QuotaPerUnit})
+	snapshotFields := map[string]any{"price": info.PriceData, "other_ratios": info.PriceData.OtherRatios(), "expression": info.TieredBillingSnapshot, "actual": tieredResult, "per_image": perImageResults, "specifications": specifications, "image_count": count, "quota_per_unit": common.QuotaPerUnit}
+	if requestFacts.UsesImageLayering() {
+		snapshotFields["output_mode"], snapshotFields["billing_quantity"] = requestFacts.OutputMode, units
+	}
+	priceSnapshot, err := common.Marshal(snapshotFields)
 	if err != nil {
 		return model.AsyncImageBill{}, err
 	}
@@ -233,6 +286,12 @@ func ImageBillingSpecifications(request AsyncImageRequest, images []ImageBytes) 
 			tier = "1K"
 		}
 		specifications[i] = map[string]any{"model": request.Model, "n": request.Count, "resolution": tier, "billing_resolution": tier}
+		if request.UsesImageLayering() {
+			specifications[i]["output_mode"] = request.OutputMode
+			if request.OutputMode == dto.ImageOutputLayers {
+				specifications[i]["layer_count"] = request.LayerCount
+			}
+		}
 		if request.Kind == AsyncImageKindUpscale {
 			specifications[i]["scale"] = float64(request.UpscaleScaleTenths) / 10
 			if pixels := ImageUpscaleOutputPixels(image.Width, image.Height); pixels > 0 {

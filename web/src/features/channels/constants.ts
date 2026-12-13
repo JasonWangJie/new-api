@@ -33,6 +33,7 @@ export const CHANNEL_TYPE_VLLM = 62
 export const CHANNEL_TYPE_SGLANG = 63
 
 export const CHANNEL_TYPE_TABTAB = 64
+export const CHANNEL_TYPE_GEMINI = 24
 
 export const CHANNEL_TYPES = {
   0: 'Unknown',

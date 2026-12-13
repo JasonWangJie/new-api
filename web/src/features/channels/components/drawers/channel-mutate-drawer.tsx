@@ -144,6 +144,7 @@ import {
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_TABTAB,
+  CHANNEL_TYPE_GEMINI,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_WARNINGS,
@@ -296,6 +297,7 @@ const SENSITIVE_FORM_FIELDS = [
   'tianyue_media_compatibility',
   'image_resolution_model_mapping',
   'image_extended_resolutions',
+  'image_layering',
   'tabtab_image_model_profiles',
   'video_resolution_model_mapping',
   'image_max_reference_bytes',
@@ -2023,6 +2025,32 @@ export function ChannelMutateDrawer({
             </FormItem>
           )}
         />
+        {currentType === CHANNEL_TYPE_GEMINI && (
+          <FormField
+            control={form.control}
+            name='image_layering'
+            render={({ field }) => (
+              <FormItem className='sm:col-span-2'>
+                <FormLabel>{t('Banana 3 layering configuration')}</FormLabel>
+                <FormControl>
+                  <Textarea
+                    {...field}
+                    value={field.value ?? ''}
+                    disabled={sensitiveLocked || isSubmitting}
+                    rows={4}
+                    placeholder='{"protocol":"yy2img","layers":{"image_to_image":["1K"],"layer_counts":[4]}}'
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Enable layering for specific operations and resolutions. Leave blank to disable layering for this channel.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        )}
         {currentType === CHANNEL_TYPE_TABTAB && (
           <FormField
             control={form.control}

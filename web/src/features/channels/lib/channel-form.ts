@@ -26,6 +26,7 @@ import {
   CHANNEL_TYPE_OPENAI,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_TABTAB,
+  CHANNEL_TYPE_GEMINI,
   CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
@@ -272,6 +273,22 @@ export function normalizeImageMaxReferenceImages(
   return value
 }
 
+const imageLayeringCapabilitySchema = z.strictObject({
+  text_to_image: z.array(z.enum(['1K', '2K', '4K', '8K'])).optional(),
+  image_to_image: z.array(z.enum(['1K', '2K', '4K', '8K'])).optional(),
+  layer_counts: z.array(z.number().int().min(2).max(8)).optional(),
+})
+
+const imageLayeringSchema = z
+  .strictObject({
+    protocol: z.enum(['yottsuno', 'yy2img', 'yali']),
+    sync_upstream: z.boolean().optional(),
+    layers: imageLayeringCapabilitySchema.optional(),
+    svg_layers: imageLayeringCapabilitySchema.optional(),
+  })
+  .refine((profile) => Boolean(profile.layers || profile.svg_layers))
+  .refine((profile) => !profile.sync_upstream || profile.protocol === 'yottsuno')
+
 function parseOptionalJson(value: string | undefined): unknown {
   if (!value?.trim()) return undefined
   return JSON.parse(value)
@@ -488,6 +505,20 @@ export const channelFormSchema = z
     tianyue_media_compatibility: z.boolean().optional(),
     image_reference_timeout_retry_same_channel: z.boolean().optional(),
     image_resolution_model_mapping: imageResolutionMappingSchema.optional(),
+    image_layering: z
+      .string()
+      .optional()
+      .refine((value) => {
+        try {
+          const profile = parseOptionalJson(value)
+          return (
+            profile === undefined ||
+            imageLayeringSchema.safeParse(profile).success
+          )
+        } catch {
+          return false
+        }
+      }, 'Enter a valid Banana 3 layering configuration.'),
     image_extended_resolutions: z
       .string()
       .optional()
@@ -780,6 +811,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   image_reference_timeout_retry_same_channel: false,
   image_resolution_model_mapping: [],
   image_extended_resolutions: '',
+  image_layering: '',
   video_resolution_model_mapping: [],
   image_max_reference_bytes: undefined,
   image_attempt_timeout_seconds: undefined,
@@ -844,6 +876,7 @@ export function transformChannelToFormDefaults(
       ChannelFormValues['image_resolution_model_mapping']
     >,
     image_extended_resolutions: '',
+    image_layering: '',
     video_resolution_model_mapping: [] as NonNullable<
       ChannelFormValues['video_resolution_model_mapping']
     >,
@@ -918,6 +951,9 @@ export function transformChannelToFormDefaults(
         })),
         image_extended_resolutions: parsed.image_extended_resolutions
           ? JSON.stringify(parsed.image_extended_resolutions, null, 2)
+          : '',
+        image_layering: parsed.image_layering
+          ? JSON.stringify(parsed.image_layering, null, 2)
           : '',
         video_resolution_model_mapping: Object.entries(
           (parsed.video_resolution_model_mapping || {}) as NonNullable<
@@ -1171,6 +1207,14 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
       imageExtendedResolutionsSchema.parse(
         parseOptionalJson(formData.image_extended_resolutions)
       )
+  }
+  if (
+    formData.type === CHANNEL_TYPE_GEMINI &&
+    formData.image_layering?.trim()
+  ) {
+    settingObj.image_layering = imageLayeringSchema.parse(
+      parseOptionalJson(formData.image_layering)
+    )
   }
   if (
     formData.type === CHANNEL_TYPE_TASK_PLUGIN &&

@@ -1,5 +1,19 @@
 # new-api 补充说明与功能索引
 
+## Banana 3 原生同步拆层与计费（2026-12-13，未发布）
+
+渠道 130 的 Gemini `generateContent` 支持 PNG 拆层参数透传。PNG 按实际返回的背景及前景图片数结算，SVG 按内嵌光栅图层数整单结算一次，预览免费。 [同步调用和模型定价](wiki/03-异步图像系统.md#banana-3-sync-layering-20261213) · [12 月台账](wiki/17-2026年12月代码变更台账.md#banana-3-sync-layering-20261213)
+
+## Banana 3 异步图片拆层和 SVG（2026-12-12，未发布）
+
+原异步生图、编辑及查询接口支持可选 `output_mode` 和 `layer_count`。PNG 拆层按实际交付张数收费，分层 SVG 按实际内嵌光栅层数整单结算。预览默认免费，管理员可以在「图片运行配置」开启异步 SVG 预览计费。 [渠道与定价配置](wiki/03-异步图像系统.md#banana-3-layering-20261212) · [12 月台账](wiki/17-2026年12月代码变更台账.md#banana-3-async-svg-preview-billing-20261213)
+
+2026-12-13 本地接入渠道 130 原生 2K 异步 SVG，补齐 TokenRouter 快速开始和异步生图 API 示例。同步和异步共用的模型表达式支持单独配置图片单张价和 SVG 每层单价。 [配置与调用](wiki/03-异步图像系统.md#banana-3-sync-layering-20261213) · [12 月台账](wiki/17-2026年12月代码变更台账.md#banana-3-async-svg-docs-20261213)
+
+渠道 130 可设置 `sync_upstream: true`，由现有异步图片任务的后台工作进程同步调用 Gemini 拆层。API 仍通过 `query_url` 交付成品，PNG 按实际张数计费。 [渠道配置](wiki/03-异步图像系统.md#banana-3-layering-20261212) · [12 月台账](wiki/17-2026年12月代码变更台账.md#banana-3-sync-upstream-png-20261213)
+
+同模型渠道池可混合普通生图、PNG 拆层及分层 SVG 的渠道。拆层模式、操作、分辨率和目标张数参与选路及可重试换线。 [渠道池规则](wiki/03-异步图像系统.md#banana-3-layering-20261212) · [12 月台账](wiki/17-2026年12月代码变更台账.md#banana-3-layering-policy-routing-20261213)
+
 ## 异步 PNG 成品转 JPG（2026-12-09）
 
 在「媒体设置 → 图片运行配置」打开「异步 PNG 成品转 JPG」并保存。默认关闭。启用后，本站可将未限定输出格式的不透明静态 PNG 异步生图或编辑成品，以质量 90 保存为更小的 JPG。转换沿用图片校验已解码的像素。 [图片设置](wiki/03-异步图像系统.md#async-png-to-jpeg-20261209) · [12 月台账](wiki/17-2026年12月代码变更台账.md#async-png-to-jpeg-20261209)

@@ -195,6 +195,72 @@ export function asyncImageGuide(
       ],
     },
     {
+      id: 'banana-3-layering',
+      title: t('Banana 3 image and SVG layers'),
+      paragraphs: [
+        t(
+          'Layering is available on enabled gemini-nano-banana-3 routes for async generation or editing. Use n=1 and at most one reference image. SVG supports 1K, 2K and 4K. The default resolution is 1K, subject to route availability.'
+        ),
+        t(
+          'Layering requests use channels in the authorized pool that support the requested mode, operation, resolution and applicable layer count.'
+        ),
+        t(
+          'For SVG, explicitly request 2K when using native 2K routes. Unsupported resolutions and layer counts return HTTP 400.'
+        ),
+        t(
+          'Poll query_url as usual. Layered results include mime_type. SVG results also label each item as svg or preview. PNG layers are billed per delivered image. SVG is billed once based on its embedded raster layers. The preview is free by default and adds one unit when preview billing is enabled.'
+        ),
+      ],
+      parameters: [
+        [
+          'output_mode',
+          t(
+            'Optional. Use standard (default), layers for separate image layers, or svg_layers for an SVG with a preview.'
+          ),
+        ],
+        [
+          'layer_count',
+          t(
+            'Only for layers. Target total image count including the background, from 2 to 8. Defaults to 4. Actual output may differ.'
+          ),
+        ],
+      ],
+      examples: [
+        {
+          title: t('Edit a reference image'),
+          code: mediaRequestExample(
+            base,
+            '/v1/images/edits_async',
+            'banana-layers',
+            {
+              model: 'gemini-nano-banana-3',
+              prompt:
+                'Separate the background, subject and foreground into aligned layers.',
+              image: 'https://cdn.example/source.jpg',
+              resolution: '2K',
+              aspect_ratio: '3:2',
+              output_mode: 'layers',
+              layer_count: 4,
+            }
+          ),
+        },
+        {
+          title: t('Generate an image from text'),
+          code: mediaRequestExample(
+            base,
+            '/v1/images/generations_async',
+            'banana-svg',
+            {
+              model: 'gemini-nano-banana-3',
+              prompt: 'A layered vector poster of a mountain landscape',
+              resolution: '2K',
+              output_mode: 'svg_layers',
+            }
+          ),
+        },
+      ],
+    },
+    {
       id: 'upscale',
       title: t('Image upscale'),
       endpoints: ASYNC_IMAGE_UPSCALE_ENDPOINTS,
@@ -219,7 +285,7 @@ export function asyncImageGuide(
       title: t('Image output options'),
       paragraphs: [
         t(
-          'GIF, SVG and frame controls are limited to the OpenAI 2.6+ image family. The current implementation explicitly supports gpt-image-2.6-flare and gpt-image-2.6-sunburst. A newer version or similar model name does not establish support.'
+          'GIF and SVG output_format values and frame controls are supported by gpt-image-2.6-flare and gpt-image-2.6-sunburst. Banana 3 layered SVG uses output_mode instead.'
         ),
         t(
           'Add the options below to either image scenario only when the selected model supports them. PNG, WebP and JPEG support also depends on the model. n counts output images, not GIF frames.'

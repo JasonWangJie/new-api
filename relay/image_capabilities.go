@@ -35,6 +35,12 @@ func init() {
 // validateMixedImageChannelRequest performs no I/O. It checks provider limits
 // before a mixed pool assigns weight to a channel that cannot execute the input.
 func validateMixedImageChannelRequest(ch model.Channel, request service.AsyncImageRequest) error {
+	if request.UsesImageLayering() {
+		if !service.ImageChannelSupportsLayering(ch, request) {
+			return fmt.Errorf("channel does not support the requested image layering operation")
+		}
+		return nil
+	}
 	if ch.Type == constant.ChannelTypeTaskPlugin && ch.GetSetting().TaskPluginKey == constant.HuahuoImagePluginKey {
 		plugin, ok := pluginruntime.DefaultRegistry.Get(constant.HuahuoImagePluginKey)
 		if !ok {

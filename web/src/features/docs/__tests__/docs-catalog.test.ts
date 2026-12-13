@@ -40,6 +40,18 @@ describe('docs catalog', () => {
     expect(serialized).not.toContain('hejuapi.com')
   })
 
+  it('includes both Banana 3 layering requests on the TokenRouter quickstart', () => {
+    const quickstart = resolveDocsPage('quickstart', 'tokenrouter')
+    expect(quickstart?.path).toBe('/docs/quickstart/tokenrouter')
+    const content = JSON.stringify(quickstart?.content)
+    expect(content).toContain('banana-3-async-layering')
+    expect(content).toContain('/v1/images/edits_async')
+    expect(content).toContain('/v1/images/generations_async')
+    expect(content).toContain('layer_count')
+    expect(content).toContain('svg_layers')
+    expect(content).toContain('/async-image-api-docs')
+  })
+
   it('returns previous and next pages from navigation order', () => {
     const neighbors = findDocsNeighbors('quickstart', 'token-api-config')
     expect(neighbors.previous?.path).toBeTruthy()

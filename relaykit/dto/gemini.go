@@ -18,6 +18,9 @@ type GeminiChatRequest struct {
 	ToolConfig         *ToolConfig                `json:"toolConfig,omitempty"`
 	SystemInstructions *GeminiChatContent         `json:"systemInstruction,omitempty"`
 	CachedContent      string                     `json:"cachedContent,omitempty"`
+	Background         *string                    `json:"background,omitempty"`
+	Layer              *bool                      `json:"layer,omitempty"`
+	MaxLayers          *int                       `json:"max_layers,omitempty"`
 }
 
 // UnmarshalJSON allows GeminiChatRequest to accept both snake_case and camelCase fields.

@@ -65,6 +65,8 @@ type AsyncImageRequest struct {
 	AspectRatio              string                       `json:"aspect_ratio,omitempty"`
 	ExplicitTier             bool                         `json:"explicit_tier"`
 	Count                    int                          `json:"count"`
+	OutputMode               string                       `json:"output_mode,omitempty"`
+	LayerCount               int                          `json:"layer_count,omitempty"`
 	Parts                    []AsyncImageInputPart        `json:"parts"`
 	Native                   map[string]common.RawMessage `json:"native,omitempty"`
 }
@@ -431,14 +433,14 @@ func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRunti
 				return request, errors.New("multipart field limit exceeded")
 			}
 			value := strings.TrimSpace(string(data))
-			if request.Dialect == "async" && !slices.Contains([]string{"model", "prompt", "provider", "size", "quality", "response_format", "output_format", "background", "user", "aspect_ratio", "resolution"}, name) {
+			if request.Dialect == "async" && !slices.Contains([]string{"model", "prompt", "provider", "size", "quality", "response_format", "output_format", "background", "user", "aspect_ratio", "resolution", "output_mode"}, name) {
 				var decoded any
 				if common.Unmarshal(data, &decoded) == nil {
 					fields[name] = common.RawMessage(data)
 					continue
 				}
 			}
-			if name == "n" || name == "stream" || name == "watermark" || name == "output_compression" || name == "partial_images" || name == "frame_count" || name == "frame_duration_ms" {
+			if name == "n" || name == "stream" || name == "watermark" || name == "output_compression" || name == "partial_images" || name == "frame_count" || name == "frame_duration_ms" || request.Dialect == "async" && name == "layer_count" {
 				fields[name] = common.RawMessage(data)
 			} else {
 				encoded, err := common.Marshal(value)
@@ -727,6 +729,11 @@ func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRunti
 	if request.Prompt == "" || len(request.Prompt) > 64<<10 {
 		return request, errors.New("prompt is required and must not exceed 64 KiB")
 	}
+	if request.Dialect == "async" {
+		if err := normalizeImageLayering(&request, fields); err != nil {
+			return request, err
+		}
+	}
 	if request.Provider == constant.HuahuoImagePluginKey && (request.Dialect != "async" || request.Count != 1) {
 		return request, errors.New("Huahuo images require an asynchronous request with n=1")
 	}
@@ -779,7 +786,9 @@ func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRunti
 	}
 	if request.Platform == "openai" {
 		halfK := strings.EqualFold(strings.TrimSpace(request.Resolution), "0.5K") || strings.EqualFold(strings.TrimSpace(request.Size), "0.5K")
-		if request.Dialect == "async" && (request.Provider == "tabtab" || request.Provider == constant.HuahuoImagePluginKey) {
+		if request.UsesImageLayering() {
+			// Layering has already normalized and validated its native dimensions.
+		} else if request.Dialect == "async" && (request.Provider == "tabtab" || request.Provider == constant.HuahuoImagePluginKey) {
 			// Some providers accept fixed sizes and aspect ratios outside the OpenAI presets.
 			// Preserve their dimensions until the selected channel mapping is
 			// known; its shared admission/submission validator owns the limits.

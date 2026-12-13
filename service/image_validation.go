@@ -26,13 +26,14 @@ import (
 )
 
 type ImageBytes struct {
-	Data        []byte
-	ContentType string
-	Checksum    string
-	Width       int
-	Height      int
-	SourceURL   string
-	transcoded  bool
+	Data            []byte
+	ContentType     string
+	Checksum        string
+	Width           int
+	Height          int
+	SourceURL       string
+	transcoded      bool
+	svgRasterLayers int
 }
 
 const pngSignature = "\x89PNG\r\n\x1a\n"
@@ -398,6 +399,9 @@ func downloadImage(ctx context.Context, raw string, cfg ImageRuntimeConfig, outp
 }
 
 func validateImageOutputBytes(data []byte, declared string, cfg ImageRuntimeConfig) (ImageBytes, error) {
+	if cfg.LayeredSVGOutput && int64(len(data)) <= cfg.DownloadMaxBytes && bytes.HasPrefix(bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})), []byte("<")) {
+		data = stripLayerSVGFontImports(data)
+	}
 	mediaType, _, err := mime.ParseMediaType(declared)
 	if err == nil {
 		switch strings.ToLower(mediaType) {

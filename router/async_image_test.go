@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	stdlog "log"
 	"mime"
@@ -32,13 +33,16 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relaydto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -183,6 +187,445 @@ func imageRouterDatabase(t *testing.T, name string) *gorm.DB {
 		_ = admin.Close()
 	})
 	return db
+}
+
+func TestBananaLayeringThroughAsyncImageAPI(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RDB
+	oldRedisEnabled, oldCache, oldConsume := common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled
+	oldExecute := service.ExecuteAsyncImageFunc
+	oldEstimate, oldFreeze := service.EstimateAsyncImageQuotaFunc, service.FreezeAsyncImageBillingFunc
+	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RDB = oldDB, oldLog, oldRedis
+		common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled = oldRedisEnabled, oldCache, oldConsume
+		service.ExecuteAsyncImageFunc = oldExecute
+		service.EstimateAsyncImageQuotaFunc, service.FreezeAsyncImageBillingFunc = oldEstimate, oldFreeze
+		common.SetDatabaseTypes(oldMainType, oldLogType)
+	})
+	model.DB, model.LOG_DB = imageRouterDatabase(t, "banana-main"), imageRouterDatabase(t, "banana-logs")
+	dialect := common.DatabaseType(model.DB.Dialector.Name())
+	common.SetDatabaseTypes(dialect, dialect)
+	t.Setenv("LOG_SQL_DSN", "")
+	logs := model.LOG_DB
+	master := common.IsMasterNode
+	common.IsMasterNode = false
+	initErr := model.InitLogDB()
+	common.IsMasterNode = master
+	require.NoError(t, initErr)
+	model.LOG_DB = logs
+	versionSQL := "select version()"
+	if dialect == common.DatabaseTypeSQLite {
+		versionSQL = "select sqlite_version()"
+	}
+	var version string
+	require.NoError(t, model.DB.Raw(versionSQL).Scan(&version).Error)
+	t.Logf("database=%s version=%s", dialect, version)
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.CanvasGrant{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.QuotaData{}, &model.MediaInputObject{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.MigrateImageLogs(model.LOG_DB))
+	require.NoError(t, model.MigrateImageModels(model.DB))
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { assert.NoError(t, rdb.Close()) })
+	common.RDB, common.RedisEnabled, common.MemoryCacheEnabled, common.LogConsumeEnabled = rdb, true, false, true
+	service.ExecuteAsyncImageFunc = relay.ExecuteAsyncImage
+	service.EstimateAsyncImageQuotaFunc, service.FreezeAsyncImageBillingFunc = relay.EstimateAsyncImageQuota, relay.FreezeAsyncImageBilling
+	service.InitHttpClient()
+	t.Setenv("ASYNC_IMAGE_PAYLOAD_KEYS", "test:"+base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	t.Setenv("ASYNC_IMAGE_ACTIVE_KEY_ID", "test")
+	cfg := service.DefaultImageRuntimeConfig()
+	cfg.AsyncEnabled, cfg.ConvertAsyncPNGToJPEG = true, true
+	require.NoError(t, service.SaveImageRuntimeConfig(t.Context(), cfg))
+	_, err := service.SaveImageStorageProfile(t.Context(), model.ImageStorageProfile{Class: "temporary", Backend: "local", Provider: "local", Root: t.TempDir(), Active: true}, nil)
+	require.NoError(t, err)
+	const modelName = relaydto.Banana3ImageModel
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	previous := *settings
+	t.Cleanup(func() { *settings = previous })
+	settings.BillingMode = map[string]string{modelName: billing_setting.BillingModeTieredExpr}
+	settings.BillingExpr = map[string]string{modelName: `param("output_mode") == "svg_layers" ? tier("async_svg_layer", fixed(0.004)) * image_count : param("generationConfig.imageConfig.task") == "SVG_LAYERING" ? tier("sync_svg_layer", fixed(0.20)) * image_count : param("layer") == true ? tier("sync_png_image", fixed(0.002)) * image_count : tier("image", fixed(0.002)) * image_count`}
+	require.NoError(t, model.DB.Create(&model.ImageGroupPolicy{PolicyKey: service.ImageIdentityHash("default", "gemini"), Group: "default", Platform: "gemini", Enabled: true, AsyncEnabled: true, PoolMode: "model", Models: `[{"id":"gemini-nano-banana-3","max_output_images":1,"max_reference_images":1,"resolutions":["1K","2K"]}]`, Version: 1}).Error)
+	const quota = 50000
+	user := model.User{Username: "layer-api", AffCode: "layer-api", Group: "default", Status: common.UserStatusEnabled, Quota: quota}
+	require.NoError(t, model.DB.Create(&user).Error)
+	owner := model.Token{UserId: user.Id, Key: "bananalayerapikey", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: quota, Group: "default"}
+	poor := model.Token{UserId: user.Id, Key: "bananalayerlow", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: common.QuotaRound(.002 * common.QuotaPerUnit), Group: "default"}
+	require.NoError(t, model.DB.Create(&owner).Error)
+	require.NoError(t, model.DB.Create(&poor).Error)
+
+	var pngBytes bytes.Buffer
+	require.NoError(t, png.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 2, 3))))
+	png64 := base64.StdEncoding.EncodeToString(pngBytes.Bytes())
+	var jpegBytes bytes.Buffer
+	require.NoError(t, jpeg.Encode(&jpegBytes, image.NewRGBA(image.Rect(0, 0, 2, 3)), nil))
+	// The encoded native response exceeds the ordinary upstream receipt limit.
+	embedded := `<image href="data:image/png;base64,` + png64 + `" width="2" height="3"/>`
+	svg64 := base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 3"><style>@import url('https://fonts.googleapis.com/css2?family=DM+Sans');.layer{fill:red}</style><g id="picture"><rect class="layer" width="2" height="3"/>` + strings.Repeat(embedded, 3) + `<g pointer-events="none" style="mix-blend-mode:multiply"/></g><!--` + strings.Repeat("x", 3<<20) + `--></svg>`))
+	makeGemini := func(parts ...any) string {
+		raw, err := common.Marshal(map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"parts": parts}}}})
+		require.NoError(t, err)
+		return string(raw)
+	}
+	inline := func(mime, data string) map[string]any {
+		return map[string]any{"inlineData": map[string]string{"mimeType": mime, "data": data}}
+	}
+	pngPart := inline("image/png", png64)
+	rasterResult := makeGemini(pngPart, map[string]string{"text": "image"}, pngPart, pngPart)
+	syncRasterResult := makeGemini(inline("image/jpeg", base64.StdEncoding.EncodeToString(jpegBytes.Bytes())), pngPart, pngPart)
+	svgResult := makeGemini(pngPart, map[string]string{"text": "preview"}, inline("image/svg+xml", svg64))
+	var submits, polls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			polls.Add(1)
+			switch r.URL.Path {
+			case "/v1/tasks/task_130":
+				_, _ = fmt.Fprintf(w, `{"task_id":"task_130","status":"succeeded","result":%s}`, rasterResult)
+			case "/v1/tasks/task_130_svg":
+				_, _ = fmt.Fprintf(w, `{"task_id":"task_130_svg","status":"succeeded","result":%s}`, svgResult)
+			case "/v1/images/edits/task_132":
+				_, _ = fmt.Fprintf(w, `{"task_id":"task_132","status":"completed","result":{"data":[{"b64_json":%q},{"b64_json":%q},{"b64_json":%q}]}}`, png64, png64, png64)
+			default:
+				t.Errorf("unexpected upstream poll: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		submits.Add(1)
+		assert.Equal(t, "/v1beta/models/gemini-nano-banana-3:generateContent", r.URL.Path)
+		var body map[string]any
+		if !assert.NoError(t, common.DecodeJson(r.Body, &body)) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Prefer") == "respond-async" {
+			assert.Equal(t, "Bearer layer-upstream-key", r.Header.Get("Authorization"))
+			if strings.Contains(fmt.Sprint(body["generationConfig"]), "SVG_LAYERING") {
+				assert.NotContains(t, fmt.Sprint(body["generationConfig"]), "imageSize")
+				assert.NotContains(t, body, "layer")
+				assert.NotContains(t, body, "max_layers")
+				w.Header().Set("Location", "http://"+r.Host+"/v1/tasks/task_130_svg")
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			assert.Equal(t, true, body["layer"])
+			assert.EqualValues(t, 4, body["max_layers"])
+			w.Header().Set("Location", "/v1/tasks/task_130")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprint(w, `{"task_id":"task_130","status":"processing"}`)
+			return
+		}
+		if body["async"] == true {
+			assert.Equal(t, "Bearer layer-upstream-key", r.Header.Get("Authorization"))
+			assert.Contains(t, fmt.Sprint(body["generationConfig"]), "IMAGE_PNG")
+			assert.Contains(t, fmt.Sprint(body["contents"]), "拆成4张")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprint(w, `{"task_id":"task_132","query_path":"/v1/images/edits/task_132","status":"queued"}`)
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer layer-upstream-key" {
+			assert.Empty(t, r.Header.Get("Prefer"))
+			if strings.Contains(fmt.Sprint(body["generationConfig"]), "SVG_LAYERING") {
+				assert.NotContains(t, body, "max_layers")
+				_, _ = fmt.Fprint(w, svgResult)
+				return
+			}
+			assert.Equal(t, true, body["layer"])
+			assert.EqualValues(t, 4, body["max_layers"])
+			assert.Equal(t, "transparent", body["background"])
+			assert.Contains(t, fmt.Sprint(body["generationConfig"]), "imageSize:2K")
+			_, _ = fmt.Fprint(w, syncRasterResult)
+			return
+		}
+		assert.Equal(t, "layer-upstream-key", r.Header.Get("x-goog-api-key"))
+		if strings.Contains(fmt.Sprint(body["generationConfig"]), "SVG_LAYERING") {
+			_, _ = fmt.Fprint(w, svgResult)
+		} else {
+			if strings.Contains(fmt.Sprint(body["contents"]), "layers") {
+				assert.Contains(t, fmt.Sprint(body["generationConfig"]), "layer_max_count:4")
+			}
+			_, _ = fmt.Fprint(w, rasterResult)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	channel := model.Channel{Key: "layer-upstream-key", Type: constant.ChannelTypeGemini, Status: common.ChannelStatusEnabled, Models: modelName, Group: "default", BaseURL: &upstream.URL}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: modelName, ChannelId: channel.Id, Enabled: true}).Error)
+	engine := gin.New()
+	SetAsyncImagePublicRouter(engine)
+	send := func(method, path, mime, token string, data []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer sk-"+token)
+		req.Header.Set("Content-Type", mime)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, req)
+		return response
+	}
+	generate := []byte(`{"model":"gemini-nano-banana-3","prompt":"layers","output_mode":"layers"}`)
+	response := send("POST", "/v1/images/generations_async", "application/json", owner.Key, generate)
+	require.Equal(t, 400, response.Code, response.Body.String())
+	for _, fields := range []string{
+		`"output_mode":"svg_layers","layer_count":4`,
+		`"output_mode":"svg_layers","resolution":"8K"`,
+		`"output_mode":"layers","layer_count":9`,
+		`"output_mode":"layers","n":2`,
+	} {
+		invalid := send("POST", "/v1/images/generations_async", "application/json", owner.Key, []byte(`{"model":"gemini-nano-banana-3","prompt":"layers",`+fields+`}`))
+		assert.Equal(t, 400, invalid.Code, invalid.Body.String())
+	}
+	for _, tc := range []struct {
+		name, protocol, mode string
+		async, edit          bool
+		billPreview          bool
+		count, units         int
+	}{
+		{"130 layers", relaydto.ImageLayeringYottsuno, "layers", true, false, false, 3, 3},
+		{"130 synchronous PNG with billed background", relaydto.ImageLayeringYottsuno, "layers", false, true, false, 3, 3},
+		{"130 SVG", relaydto.ImageLayeringYottsuno, "svg_layers", true, true, false, 2, 3},
+		{"130 synchronous SVG with billed preview", relaydto.ImageLayeringYottsuno, "svg_layers", false, true, true, 2, 4},
+		{"131 layers", relaydto.ImageLayeringYY2IMG, "layers", false, false, false, 3, 3},
+		{"131 SVG", relaydto.ImageLayeringYY2IMG, "svg_layers", false, false, false, 2, 3},
+		{"132 layers", relaydto.ImageLayeringYali, "layers", true, true, false, 3, 3},
+		{"ordinary image count pricing", "", "", false, false, false, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.billPreview {
+				cfg.BillAsyncSVGPreview = true
+				require.NoError(t, service.SaveImageRuntimeConfig(t.Context(), cfg))
+			}
+			capability := relaydto.ImageLayeringCapability{Generate: []string{"1K"}, LayerCounts: []int{4}}
+			if tc.edit {
+				capability.Generate, capability.Edit = nil, []string{"2K"}
+				if tc.protocol == relaydto.ImageLayeringYottsuno {
+					capability.Generate = []string{"2K"}
+				}
+			}
+			profile := relaydto.ImageLayeringConfig{Protocol: tc.protocol, SyncUpstream: tc.protocol == relaydto.ImageLayeringYottsuno && !tc.async}
+			if tc.mode == "svg_layers" {
+				capability.LayerCounts, profile.SVGLayers = nil, &capability
+			} else {
+				profile.Layers = &capability
+			}
+			channelSettings := relaydto.ChannelSettings{}
+			if tc.mode != "" {
+				channelSettings.ImageLayering = &profile
+			}
+			channel.SetSetting(channelSettings)
+			require.NoError(t, model.DB.Model(&channel).Update("setting", channel.Setting).Error)
+			path, contentType := "/v1/images/generations_async", "application/json"
+			body := []byte(fmt.Sprintf(`{"model":"%s","prompt":"layers","output_mode":"%s"}`, modelName, tc.mode))
+			if tc.mode == "" {
+				body = []byte(`{"model":"gemini-nano-banana-3","prompt":"an orange ball"}`)
+			}
+			if tc.edit {
+				path = "/v1/images/edits_async"
+				var data bytes.Buffer
+				form := multipart.NewWriter(&data)
+				if tc.mode == "layers" {
+					require.NoError(t, form.WriteField("layer_count", "4"))
+				}
+				for name, value := range map[string]string{"model": modelName, "prompt": "layers", "output_mode": tc.mode, "resolution": "2K", "aspect_ratio": "2:3"} {
+					require.NoError(t, form.WriteField(name, value))
+				}
+				file, err := form.CreateFormFile("image", "source.png")
+				require.NoError(t, err)
+				_, err = file.Write(pngBytes.Bytes())
+				require.NoError(t, err)
+				require.NoError(t, form.Close())
+				body, contentType = data.Bytes(), form.FormDataContentType()
+			}
+			beforeSubmit := submits.Load()
+			if tc.protocol == relaydto.ImageLayeringYottsuno && tc.mode == "svg_layers" {
+				wrongTier := send("POST", "/v1/images/generations_async", "application/json", owner.Key,
+					[]byte(`{"model":"gemini-nano-banana-3","prompt":"layers","output_mode":"svg_layers","resolution":"1K"}`))
+				require.Equal(t, 400, wrongTier.Code, wrongTier.Body.String())
+				assert.Equal(t, beforeSubmit, submits.Load())
+			}
+			if tc.mode != "" {
+				low := send("POST", path, contentType, poor.Key, body)
+				require.Equal(t, 403, low.Code, low.Body.String())
+				assert.Equal(t, beforeSubmit, submits.Load())
+			}
+			accepted := send("POST", path, contentType, owner.Key, body)
+			require.Equal(t, 202, accepted.Code, accepted.Body.String())
+			var task struct {
+				ID string `json:"task_id"`
+			}
+			require.NoError(t, common.Unmarshal(accepted.Body.Bytes(), &task))
+			if tc.mode != "" {
+				var queued model.AsyncImageTask
+				require.NoError(t, model.DB.Where("task_id = ?", task.ID).Take(&queued).Error)
+				data, err := service.DecryptImagePayload(queued.RequestCipher, "task:"+task.ID)
+				require.NoError(t, err)
+				var input service.AsyncImageRequest
+				require.NoError(t, common.Unmarshal(data, &input))
+				require.NotNil(t, input.Billing)
+				require.NotNil(t, input.Billing.ImageLayerPricing)
+				assert.Equal(t, tc.mode == "svg_layers", input.Billing.ImageSVGPerLayer)
+				assert.Equal(t, tc.billPreview, input.Billing.ImageSVGPreviewBilled)
+			}
+			if tc.billPreview {
+				cfg.BillAsyncSVGPreview = false
+				require.NoError(t, service.SaveImageRuntimeConfig(t.Context(), cfg))
+			}
+			require.NoError(t, service.RunAsyncImageTask(t.Context(), task.ID))
+			if tc.async {
+				var pending model.AsyncImageTask
+				require.NoError(t, model.DB.Where("task_id = ?", task.ID).Take(&pending).Error)
+				require.NotEmpty(t, pending.UpstreamTaskId)
+				require.NoError(t, model.DB.Model(&pending).Update("next_attempt_at", time.Now().Unix()).Error)
+				require.NoError(t, service.RunAsyncImageTask(t.Context(), task.ID))
+			}
+			finished := send("GET", "/v1/media/tasks_async/"+task.ID, "", owner.Key, nil)
+			require.Equal(t, 200, finished.Code, finished.Body.String())
+			var result struct {
+				Status string `json:"status"`
+				Data   []struct {
+					URL  string
+					MIME string `json:"mime_type"`
+					Role string
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(finished.Body.Bytes(), &result))
+			require.Equal(t, "succeeded", result.Status, finished.Body.String())
+			require.Len(t, result.Data, tc.count)
+			if tc.mode == "svg_layers" {
+				assert.Equal(t, "preview", result.Data[0].Role)
+				assert.Equal(t, "svg", result.Data[1].Role)
+				assert.Equal(t, "image/svg+xml", result.Data[1].MIME)
+				fileURL, err := url.Parse(result.Data[1].URL)
+				require.NoError(t, err)
+				file := send("GET", fileURL.RequestURI(), "", owner.Key, nil)
+				require.Equal(t, 200, file.Code)
+				assert.Contains(t, file.Body.String(), `<g id="picture">`)
+				assert.NotContains(t, file.Body.String(), "fonts.googleapis.com")
+				assert.Contains(t, file.Header().Get("Content-Security-Policy"), "sandbox")
+			} else if tc.mode == "layers" {
+				for i, file := range result.Data {
+					want := "image/png"
+					if i == 0 && profile.SyncUpstream {
+						want = "image/jpeg"
+					}
+					assert.Equal(t, want, file.MIME)
+				}
+			} else {
+				for _, file := range result.Data {
+					assert.Empty(t, file.MIME)
+					assert.Empty(t, file.Role)
+				}
+			}
+			var bill model.AsyncImageBill
+			require.NoError(t, model.DB.Where("task_id = ?", task.ID).Take(&bill).Error)
+			assert.Equal(t, "applied", bill.Status)
+			unitPrice, reserved := .002, 8
+			if tc.mode == "svg_layers" {
+				unitPrice = .004
+				if tc.billPreview {
+					reserved++
+				}
+				var entry model.Log
+				require.NoError(t, common.UnmarshalJsonStr(bill.LogPayload, &entry))
+				var logFields map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(entry.Other, &logFields))
+				assert.EqualValues(t, 3, logFields["svg_layer_count"])
+				assert.Equal(t, tc.billPreview, logFields["svg_preview_billed"])
+				assert.EqualValues(t, float64(tc.count), logFields["result_count"])
+			} else if tc.mode == "" {
+				reserved = 1
+			}
+			assert.Equal(t, common.QuotaRound(unitPrice*float64(tc.units)*common.QuotaPerUnit), bill.Quota)
+			assert.Equal(t, common.QuotaRound(unitPrice*float64(reserved)*common.QuotaPerUnit), bill.ReservedQuota)
+			assert.Equal(t, beforeSubmit+1, submits.Load())
+		})
+	}
+	assert.EqualValues(t, 3, polls.Load())
+
+	t.Run("layering selects a capable pool and only retries compatible channels", func(t *testing.T) {
+		addChannel := func(name string, channelType int, priority int64, profile *relaydto.ImageLayeringConfig) model.Channel {
+			t.Helper()
+			candidate := model.Channel{Name: name, Key: name, Type: channelType, Status: common.ChannelStatusEnabled, Models: modelName, Group: "default", Priority: &priority}
+			if channelType == constant.ChannelTypeOpenAI {
+				candidate.ModelMapping = common.GetPointer(`{"gemini-nano-banana-3":"gpt-image-1"}`)
+			}
+			candidate.SetSetting(relaydto.ChannelSettings{ImageLayering: profile})
+			require.NoError(t, model.DB.Create(&candidate).Error)
+			require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: modelName, ChannelId: candidate.Id, Enabled: true}).Error)
+			return candidate
+		}
+		svg := &relaydto.ImageLayeringCapability{Generate: []string{"2K"}}
+		png := &relaydto.ImageLayeringCapability{Generate: []string{"2K"}, LayerCounts: []int{4}}
+		primarySVG := addChannel("svg-primary", constant.ChannelTypeGemini, 0, &relaydto.ImageLayeringConfig{Protocol: relaydto.ImageLayeringYY2IMG, SVGLayers: svg})
+		backupSVG := addChannel("svg-backup", constant.ChannelTypeGemini, 0, &relaydto.ImageLayeringConfig{Protocol: relaydto.ImageLayeringYY2IMG, SVGLayers: svg})
+		primaryPNG := addChannel("png-only", constant.ChannelTypeGemini, 0, &relaydto.ImageLayeringConfig{Protocol: relaydto.ImageLayeringYottsuno, Layers: png})
+		plain := addChannel("plain-gemini", constant.ChannelTypeGemini, 0, nil)
+		addChannel("higher-priority-openai", constant.ChannelTypeOpenAI, 100, nil)
+
+		var geminiPolicy model.ImageGroupPolicy
+		require.NoError(t, model.DB.Where("policy_key = ?", service.ImageIdentityHash("default", "gemini")).Take(&geminiPolicy).Error)
+		openAIPolicy := geminiPolicy
+		openAIPolicy.Id = 0
+		openAIPolicy.Platform, openAIPolicy.PolicyKey = "openai", service.ImageIdentityHash("default", "openai")
+		require.NoError(t, model.DB.Create(&openAIPolicy).Error)
+		bindings := []model.ImageChannelPool{
+			{ChannelId: primarySVG.Id, Priority: 1}, {ChannelId: backupSVG.Id}, {ChannelId: primaryPNG.Id, Priority: 1},
+			{ChannelId: plain.Id, Priority: 100, IsFallback: true},
+		}
+		for i := range bindings {
+			bindings[i].BindingKey = service.ImagePoolBindingKey(geminiPolicy, modelName, "2K")
+		}
+		require.NoError(t, model.DB.Create(&bindings).Error)
+
+		for _, tc := range []struct {
+			mode         string
+			wantID       int
+			wantPlatform string
+		}{
+			{"standard", 0, "openai"}, {"layers", primaryPNG.Id, "gemini"}, {"svg_layers", primarySVG.Id, "gemini"},
+		} {
+			request, err := service.ParseAsyncImageRequest([]byte(fmt.Sprintf(`{"model":%q,"prompt":"pool routing","resolution":"2K","output_mode":%q}`, modelName, tc.mode)), "application/json", "/v1/images/generations_async", cfg)
+			require.NoError(t, err)
+			policy, _, err := service.ResolveAsyncImagePolicy(t.Context(), owner, request)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantPlatform, policy.Platform, tc.mode)
+			if tc.wantID > 0 {
+				selected, _, err := service.PickImageChannel(t.Context(), policy, request, service.ImageAccountRouting{})
+				require.NoError(t, err, tc.mode)
+				assert.Equal(t, tc.wantID, selected.Id)
+			}
+			if tc.mode == "svg_layers" {
+				retry := service.ImageAccountRouting{ExcludedChannels: []int{primarySVG.Id}, RetryFromChannelID: primarySVG.Id}
+				selected, _, err := service.PickImageChannel(t.Context(), policy, request, retry)
+				require.NoError(t, err)
+				assert.Equal(t, backupSVG.Id, selected.Id, "ordinary fallback cannot take a layered request")
+			}
+		}
+	})
+
+	t.Run("previously accepted SVG keeps its frozen task price", func(t *testing.T) {
+		cfg.LayeredSVGOutput = true
+		svg, err := service.DownloadImageOutput(t.Context(), "data:image/svg+xml;base64,"+svg64, cfg)
+		require.NoError(t, err)
+		preview, err := service.DownloadImageOutput(t.Context(), "data:image/png;base64,"+png64, cfg)
+		require.NoError(t, err)
+		const expression = `param("output_mode") == "svg_layers" ? tier("old_svg_task", fixed(0.004)) : tier("image", fixed(0.002)) * image_count`
+		one := 1
+		reserved := common.QuotaRound(.004 * common.QuotaPerUnit)
+		frozen := &billingexpr.RequestSnapshot{Params: map[string]any{"output_mode": "svg_layers"}, RequestedAt: time.Now()}
+		snap := &billingexpr.BillingSnapshot{BillingMode: billing_setting.BillingModeTieredExpr, ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), QuotaPerUnit: common.QuotaPerUnit, GroupRatio: 1,
+			EstimatedImageCount: &one, EstimatedBillingUnit: billingexpr.BillingUnitRequest, EstimatedQuotaAfterGroup: reserved}
+		price := types.PriceData{QuotaToPreConsume: reserved, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+		info := &relaycommon.RelayInfo{UserId: user.Id, OriginModelName: modelName, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: modelName}, StartTime: time.Now(), PriceData: price,
+			TieredBillingSnapshot: snap, BillingRequestInput: &billingexpr.RequestInput{Frozen: frozen}}
+		request := service.AsyncImageRequest{Platform: "gemini", Model: modelName, OutputMode: relaydto.ImageOutputSVGLayers,
+			Billing: &service.MediaBillingSnapshot{Price: price, Tiered: snap, ImageLayerPricing: frozen}}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits_async", nil)
+		task := model.AsyncImageTask{TaskId: "legacy-svg", UserId: user.Id, TokenId: owner.Id, ChannelId: channel.Id, Group: "default"}
+		bill, err := service.FixAsyncImageBill(c, task, info, &relaydto.Usage{}, []service.ImageBytes{svg, preview}, request, model.ImageFundingSelection{Source: "wallet"})
+		require.NoError(t, err)
+		assert.Equal(t, reserved, bill.Quota)
+		assert.Contains(t, bill.Snapshot, `"billing_quantity":1`)
+	})
 }
 
 func TestAsyncTaskStats(t *testing.T) {

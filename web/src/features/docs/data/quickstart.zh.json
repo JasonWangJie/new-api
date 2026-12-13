@@ -563,8 +563,284 @@
           },
           {
             "children": [],
+            "content": [
+              {
+                "styles": {},
+                "text": "Banana 3 异步图层拆分与 SVG",
+                "type": "text"
+              }
+            ],
+            "id": "tokenrouter-banana3-layers-heading",
+            "props": {
+              "anchor": "banana-3-async-layering",
+              "level": 2
+            },
+            "type": "heading"
+          },
+          {
+            "children": [],
+            "content": [
+              {
+                "styles": {},
+                "text": "使用 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "gemini-nano-banana-3",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "，异步文生图和编辑接口共用 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "output_mode",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "。本站按所需拆层能力在令牌授权的渠道池内自动选路。省略时为 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "standard",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "。传 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "layers",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": " 得到独立图片图层，传 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "svg_layers",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": " 得到可编辑 SVG 与 PNG 预览。",
+                "type": "text"
+              }
+            ],
+            "id": "tokenrouter-banana3-layers-intro",
+            "props": {},
+            "type": "paragraph"
+          },
+          {
+            "children": [],
+            "content": [
+              {
+                "styles": {},
+                "text": "拆层使用 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "n=1",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "，最多一张参考图，编辑必须提供参考图。",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "layer_count",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": " 仅用于 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "layers",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "，默认 4，允许 2–8，目标张数含背景。SVG 推荐显式传 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "resolution: \"2K\"",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "；默认 1K，实际支持档位以可用能力为准。SVG 传 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "layer_count",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": " 或请求 8K 会收到 HTTP 400。JSON 和 multipart 字段同名。",
+                "type": "text"
+              }
+            ],
+            "id": "tokenrouter-banana3-parameters",
+            "props": {},
+            "type": "paragraph"
+          },
+          {
+            "children": [],
             "content": [],
-            "id": "f4f6fde1-7ce6-411a-975d-78259466e4ca",
+            "id": "tokenrouter-banana3-examples",
+            "props": {
+              "tabs": [
+                {
+                  "code": "curl -X POST \"https://api.aiimg.lol/v1/images/edits_async\" \\\n  -H \"Authorization: Bearer $API_KEY\" \\\n  -H 'Content-Type: application/json' \\\n  --data '{\n  \"model\": \"gemini-nano-banana-3\",\n  \"prompt\": \"保持构图，将背景、主体和前景拆成对齐的独立图层\",\n  \"image\": \"https://cdn.example/source.jpg\",\n  \"resolution\": \"2K\",\n  \"aspect_ratio\": \"3:2\",\n  \"n\": 1,\n  \"output_mode\": \"layers\",\n  \"layer_count\": 4\n}'",
+                  "filename": "PNG 拆层",
+                  "label": "PNG 拆层",
+                  "language": "bash"
+                },
+                {
+                  "code": "curl -X POST \"https://api.aiimg.lol/v1/images/generations_async\" \\\n  -H \"Authorization: Bearer $API_KEY\" \\\n  -H 'Content-Type: application/json' \\\n  --data '{\n  \"model\": \"gemini-nano-banana-3\",\n  \"prompt\": \"生成一张带可编辑标题的分层山景海报\",\n  \"resolution\": \"2K\",\n  \"aspect_ratio\": \"3:2\",\n  \"n\": 1,\n  \"output_mode\": \"svg_layers\"\n}'",
+                  "filename": "SVG 拆层",
+                  "label": "SVG 拆层",
+                  "language": "bash"
+                }
+              ]
+            },
+            "type": "codeGroup"
+          },
+          {
+            "children": [],
+            "content": [
+              {
+                "styles": {},
+                "text": "提交后用同一 API Key 轮询 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "query_url",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "。成功后从 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "data[]",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": " 取 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "url",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": " 和 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "mime_type",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "。SVG 工程和预览分别标记 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "role: \"svg\"",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": " 与 ",
+                "type": "text"
+              },
+              {
+                "styles": {
+                  "code": true
+                },
+                "text": "role: \"preview\"",
+                "type": "text"
+              },
+              {
+                "styles": {},
+                "text": "。PNG 拆层按实际交付张数收费，背景计一张。SVG 根据实际内嵌光栅图层整单结算。PNG 预览默认免费，站点开启预览计费时加计一个单位。",
+                "type": "text"
+              }
+            ],
+            "id": "tokenrouter-banana3-results",
+            "props": {},
+            "type": "paragraph"
+          },
+          {
+            "children": [],
+            "content": [
+              {
+                "href": "/async-image-api-docs",
+                "styles": {},
+                "text": "查看完整异步生图 API 文档",
+                "type": "link"
+              }
+            ],
+            "id": "tokenrouter-banana3-reference",
             "props": {},
             "type": "paragraph"
           }
