@@ -15,6 +15,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -5823,6 +5824,36 @@ func TestAsyncImageProtocolDimensionsAndRawIdempotency(t *testing.T) {
 		_, err := ParseAsyncImageRequest([]byte(body), "application/json", "/v1/images/generations_oa", DefaultImageRuntimeConfig())
 		assert.Error(t, err, body)
 	}
+}
+
+func TestAsyncImageLayeringFieldsPreserveOtherModelParameters(t *testing.T) {
+	const path = "/v1/images/generations_async"
+	const modelName = "gpt-image-1"
+	cfg := DefaultImageRuntimeConfig()
+
+	request, err := ParseAsyncImageRequest([]byte(`{"model":"gpt-image-1","prompt":"draw","output_mode":"provider_extension","layer_count":1}`), "application/json", path, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, `"provider_extension"`, string(request.Native["output_mode"]))
+	assert.Equal(t, "1", string(request.Native["layer_count"]))
+	assert.False(t, request.UsesImageLayering())
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	require.NoError(t, form.WriteField("model", modelName))
+	require.NoError(t, form.WriteField("prompt", "draw"))
+	require.NoError(t, form.WriteField("output_mode", `"provider_extension"`))
+	require.NoError(t, form.WriteField("layer_count", "auto"))
+	require.NoError(t, form.Close())
+	request, err = ParseAsyncImageRequest(body.Bytes(), form.FormDataContentType(), path, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, `"provider_extension"`, string(request.Native["output_mode"]))
+	assert.Equal(t, `"auto"`, string(request.Native["layer_count"]))
+	assert.False(t, request.UsesImageLayering())
+
+	request, err = ParseAsyncImageRequest([]byte(`{"model":"gemini-nano-banana-3","prompt":"draw","output_mode":"standard"}`), "application/json", path, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, `"standard"`, string(request.Native["output_mode"]))
+	assert.False(t, request.UsesImageLayering())
 }
 
 func TestAsyncImageUnifiedCountAndGeminiDimensions(t *testing.T) {

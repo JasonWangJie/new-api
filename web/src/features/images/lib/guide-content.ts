@@ -202,6 +202,9 @@ export function asyncImageGuide(
           'Layering is available on enabled gemini-nano-banana-3 routes for async generation or editing. Use n=1 and at most one reference image. SVG supports 1K, 2K and 4K. The default resolution is 1K, subject to route availability.'
         ),
         t(
+          'For standard image generation, omit output_mode and layer_count. Other models continue to handle provider-specific parameters according to their own API rules.'
+        ),
+        t(
           'Layering requests use channels in the authorized pool that support the requested mode, operation, resolution and applicable layer count.'
         ),
         t(
@@ -227,7 +230,7 @@ export function asyncImageGuide(
       ],
       examples: [
         {
-          title: t('Edit a reference image'),
+          title: t('Split a reference image into PNG layers'),
           code: mediaRequestExample(
             base,
             '/v1/images/edits_async',
@@ -245,7 +248,7 @@ export function asyncImageGuide(
           ),
         },
         {
-          title: t('Generate an image from text'),
+          title: t('Generate a layered SVG from text'),
           code: mediaRequestExample(
             base,
             '/v1/images/generations_async',

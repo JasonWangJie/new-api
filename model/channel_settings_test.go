@@ -104,7 +104,14 @@ func TestPresetVideoConfigRestoresFrozenContracts(t *testing.T) {
 				usage, _ := discovery.Meta.UsageForModel(name)
 				assert.Contains(t, usage, "billing_period")
 			}
+			var videoModels []string
 			for _, name := range plugin.Meta.Models {
+				if taskVideoModelHasProtocol(plugin.Meta, name) {
+					videoModels = append(videoModels, name)
+				}
+			}
+			require.NotEmpty(t, videoModels)
+			for _, name := range videoModels {
 				settings := dto.ChannelSettings{TaskPluginKey: key}
 				defaults, err := ResolveTaskVideoModelConfig(settings, name)
 				require.NoError(t, err, name)
@@ -134,7 +141,7 @@ func TestPresetVideoConfigRestoresFrozenContracts(t *testing.T) {
 			}
 			var members []Channel
 			unit := ""
-			for _, name := range plugin.Meta.Models {
+			for _, name := range videoModels {
 				defaults, err := ResolveTaskVideoModelConfig(dto.ChannelSettings{TaskPluginKey: key}, name)
 				require.NoError(t, err)
 				if unit != "" && unit != defaults.BillingMode {

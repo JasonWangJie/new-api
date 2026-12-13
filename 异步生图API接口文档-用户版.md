@@ -1,8 +1,8 @@
-# 异步图片与视频 API 接口文档
+# 异步图片、视频与音频 API 接口文档
 
-更新：2026-11-29。本文面向 API 调用方。项目署名：new-api / QuantumNous。
+更新：2026-12-13。本文面向 API 调用方。项目署名：new-api / QuantumNous。
 
-本文按调用场景介绍统一异步图片与视频接口。调用方选择已开通、支持目标操作的模型，由服务自动选路。不同模型的素材类型、尺寸、时长和扩展能力仍有差异；统一路径不代表所有模型接受同一组参数。
+本文按调用场景介绍异步图片、视频与音频接口。调用方选择已开通、支持目标操作的模型，由服务自动选路。素材类型、尺寸、时长及扩展参数以各模型的说明为准。
 
 图片超分使用独立接口。提交、查询和计费示例见[第 4.5 节](#45-图片超分)。[图片超分 API 专页](web/src/features/docs/data/image-upscale-api.zh.md)
 
@@ -22,10 +22,12 @@
 | 视频编辑 | `POST /v1/videos/edits_async` | JSON |
 | 视频延长 | `POST /v1/videos/extensions_async` | JSON |
 | 查询普通异步图片或视频任务 | `GET /v1/media/tasks_async/{task_id}` | 无请求体 |
+| 生成音频或为视频配音 | `POST /v1/audio/generations` | JSON，必填 `Idempotency-Key` |
+| 查询异步音频任务 | `GET /v1/audio/generations/{id}` | 无请求体 |
 | 旧版视频对象读取 | `GET` / `HEAD /v1/media/objects/{object_id}` | 保留既有签名 URL 访问协议 |
 | 读取按文件名提供的已保存产物 | `GET` / `HEAD /v1/media/files/{filename}` | 使用服务返回的完整结果 URL |
 
-以上异步提交接口成功受理后均返回 **HTTP 202** 与 `task_id`、`query_url`。客户端使用提交时的同一个 Key 查询返回的 `query_url`，直到任务完成。图片超分的 `query_url` 使用专用路径。
+图片与视频异步提交成功受理后返回 **HTTP 202** 与 `task_id`、`query_url`。客户端使用提交时的同一个 Key 查询返回的 `query_url`，直到任务完成。图片超分的 `query_url` 使用专用路径。音频提交返回 **HTTP 202** 与 `id`，查询与下载见[第 11 节](#11-异步音频)。
 
 标准同步图片接口在同一次响应中返回 `data`，其中的 URL 产物也遵循执行渠道的交付设置。本文的任务查询适用于异步入口。不带 `_async` 的视频接口遵循各自的协议。 [兼容入口](#9-旧版兼容入口)
 
@@ -42,12 +44,12 @@ export API_KEY='替换为本站 API Key'
 
 | 请求头 | 说明 |
 | --- | --- |
-| `Authorization: Bearer <API_KEY>` | 提交和任务查询必需；查询使用提交时的同一个 Key |
+| `Authorization: Bearer <API_KEY>` | 提交和任务查询必需。图片与视频查询使用提交时的同一个 Key，音频查询须属于任务创建账户 |
 | `Content-Type: application/json` | JSON 提交使用 |
 | `Content-Type: multipart/form-data` | 文件提交使用；curl `-F` 会生成 boundary，不手填此头 |
-| `Idempotency-Key` | 可选，建议填写；最多 255 个 UTF-8 字节，规则见第 3 节 |
+| `Idempotency-Key` | 图片与视频可选，最多 255 个 UTF-8 字节。音频必填，需 1–128 个 UTF-8 字节 |
 
-**受理回包示例：**
+**图片任务受理回包示例**
 
 ```http
 HTTP/1.1 202 Accepted
@@ -68,7 +70,7 @@ curl -sS "$BASE_URL/v1/media/tasks_async/asyncimg_example" \
 
 建议按 `Retry-After`，或间隔至少 3 秒查询；网络错误或 5xx 时逐步延长间隔。HTTP 查询失败不等于任务失败。查询返回 `stage=completed`、`status=succeeded` 且 `data` 非空时读取结果，其他状态见[第 6 节](#6-统一任务查询与结果)。
 
-客户端断开连接不会取消已受理任务。同一账户的其他 API Key 不能代替提交 Key 查询该任务，通常会得到 404。账户、Key、IP、分组与模型权限继续由服务端检查。
+客户端断开连接不会取消已受理任务。图片与视频使用提交时的 API Key 查询，换用同一账户的其他 Key 通常会得到 404。账户、Key、IP、分组与模型权限继续由服务端检查。音频的受理与查询示例见[第 11 节](#11-异步音频)。
 
 ## 3. 幂等重试
 
@@ -81,6 +83,7 @@ curl -sS "$BASE_URL/v1/media/tasks_async/asyncimg_example" \
 | 图片超分 JSON 或 multipart | 同一提交格式、模型、原图 URL 或文件内容、倍率及输出格式 |
 | 视频 JSON | 同一提交路径与原始请求字节 |
 | 视频 multipart 生成 | 规范化 part 摘要；仅 boundary 变化不创建新任务，字段顺序、part 头、文件名、MIME 或内容变化可能冲突 |
+| 音频 JSON | 完全相同的原始请求字节，空白或字段顺序变化也可能冲突 |
 
 幂等身份绑定当前 API Key。生成、编辑、延长是不同操作，不跨路径复用同一个 Key。已拿到 `task_id` 后继续查询原任务，不通过新 Key 重提来解决下载、保存或结算问题。
 
@@ -257,7 +260,7 @@ curl --fail-with-body "$BASE_URL/v1/images/upscales_async/$TASK_ID" \
 
 ### 4.6 Banana 3 图片拆层与分层 SVG
 
-`gemini-nano-banana-3` 可在现有 `POST /v1/images/generations_async` 或 `POST /v1/images/edits_async` 上使用以下可选参数。JSON 和 multipart 使用同名字段，编辑仍须提供参考图。其他模型、旧版提交入口和普通生图沿用各自现有规则。
+`gemini-nano-banana-3` 可在现有 `POST /v1/images/generations_async` 或 `POST /v1/images/edits_async` 上使用以下可选参数。JSON 和 multipart 使用同名字段，编辑仍须提供参考图。其他模型的同名扩展参数与旧版入口沿用各自的调用规则。普通生图可继续省略这两个字段。
 
 | 字段 | 类型 | 默认和适用范围 |
 | --- | --- | --- |
@@ -665,3 +668,85 @@ curl -sS "$BASE_URL/v1/media/tasks_async/stats" \
 | 503 | `stats_unavailable` | 当前实例未提供所需统计能力 |
 
 仍使用第 7 节的 `error` 对象结构；401 的 `error.type` 为 `authentication_error`，429 为 `rate_limit_error`，500／503 为 `server_error`。错误响应同样禁止缓存。
+
+## 11. 异步音频
+
+`seed-audio-1.5` 支持通过提示词生成音频，也可使用图片或音频作为参考，或为输入视频配音。模型须对当前 API Key 开通。任务按次计费，单价以站点配置为准。
+
+### 11.1 创建任务
+
+使用 `POST /v1/audio/generations`，提交 JSON 并带上 `Authorization: Bearer <API_KEY>`、`Content-Type: application/json` 和 `Idempotency-Key`。幂等键长度为 1–128 个 UTF-8 字节。
+
+| 字段 | 类型 | 要求 |
+| --- | --- | --- |
+| `model` | string | 必填，填写 `seed-audio-1.5` |
+| `prompt` | string | 必填，非空。携带参考素材时，用 `@1`、`@2` 等引用每项素材 |
+| `images` | string[] | 可选，最多 1 张，单张不超过 10 MiB |
+| `videos` | string[] | 可选，最多 1 段，MP4 或 MOV，4–360 秒，单段不超过 200 MiB |
+| `audios` | string[] | 可选，最多 6 段，MP3 或 WAV，每段 2–30 秒，单段不超过 15 MiB |
+
+素材使用服务端能直接下载的 HTTP(S) URL。图片须单独作为参考。视频可搭配音频。编号按图片、视频、音频及各数组中的顺序排列，从 `@1` 开始，须覆盖每项素材，且不能引用不存在的编号。
+
+纯提示词生成音频
+
+```bash
+curl -sS -i "$BASE_URL/v1/audio/generations" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: seed-audio-001' \
+  --data-binary '{
+    "model": "seed-audio-1.5",
+    "prompt": "请用普通话自然朗读：你好，欢迎使用音频生成。"
+  }'
+```
+
+给视频配音并参考音色时，用新的幂等键提交下方 JSON。视频对应 `@1`，音频对应 `@2`。
+
+```json
+{
+  "model": "seed-audio-1.5",
+  "prompt": "给 @1 的视频配音，参考 @2 的音色，朗读：今天我们从这里出发。",
+  "videos": ["https://files.example.com/scene.mp4"],
+  "audios": ["https://files.example.com/voice.wav"]
+}
+```
+
+首次受理返回 **HTTP 202**。保存回包中的 `id`，也可用 `Location` 响应头给出的查询路径。
+
+```json
+{
+  "id": "task_audio_example",
+  "model": "seed-audio-1.5",
+  "status": "queued",
+  "created_at": 1765600000,
+  "updated_at": 1765600000
+}
+```
+
+### 11.2 查询与下载
+
+使用创建任务的账户查询，将示例任务号替换为实际 `id`。
+
+```bash
+curl -sS "$BASE_URL/v1/audio/generations/task_audio_example" \
+  -H "Authorization: Bearer $API_KEY"
+```
+
+HTTP 200 表示查询成功。`queued` 表示等待处理，`processing` 表示正在处理，`completed` 表示已完成，`failed` 表示任务失败。`created_at` 和 `updated_at` 为 Unix 秒级时间戳。
+
+```json
+{
+  "id": "task_audio_example",
+  "model": "seed-audio-1.5",
+  "status": "completed",
+  "created_at": 1765600000,
+  "updated_at": 1765600010,
+  "url": "https://files.example.com/generated-audio.mp3"
+}
+```
+
+完成后用 `url` 下载音频或配音视频。任务失败时读取 `error.message`。
+
+### 11.3 幂等重试
+
+提交超时或返回 5xx 时，用同一个 API Key、原 `Idempotency-Key` 和逐字节相同的 JSON 请求体重试。已受理的任务会返回原 `id`，响应带 `X-Idempotency-Replayed: true`，重放不会重复创建或计费。对同一幂等键提交不同的有效请求体时返回 HTTP 409。若原请求仍在提交，可能返回 HTTP 503 和 `Retry-After`，按该头等待后再用原请求重试。修改提示词或素材时使用新的幂等键。

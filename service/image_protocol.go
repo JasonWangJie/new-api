@@ -433,14 +433,14 @@ func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRunti
 				return request, errors.New("multipart field limit exceeded")
 			}
 			value := strings.TrimSpace(string(data))
-			if request.Dialect == "async" && !slices.Contains([]string{"model", "prompt", "provider", "size", "quality", "response_format", "output_format", "background", "user", "aspect_ratio", "resolution", "output_mode"}, name) {
+			if request.Dialect == "async" && !slices.Contains([]string{"model", "prompt", "provider", "size", "quality", "response_format", "output_format", "background", "user", "aspect_ratio", "resolution"}, name) {
 				var decoded any
 				if common.Unmarshal(data, &decoded) == nil {
 					fields[name] = common.RawMessage(data)
 					continue
 				}
 			}
-			if name == "n" || name == "stream" || name == "watermark" || name == "output_compression" || name == "partial_images" || name == "frame_count" || name == "frame_duration_ms" || request.Dialect == "async" && name == "layer_count" {
+			if name == "n" || name == "stream" || name == "watermark" || name == "output_compression" || name == "partial_images" || name == "frame_count" || name == "frame_duration_ms" {
 				fields[name] = common.RawMessage(data)
 			} else {
 				encoded, err := common.Marshal(value)
@@ -729,7 +729,7 @@ func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRunti
 	if request.Prompt == "" || len(request.Prompt) > 64<<10 {
 		return request, errors.New("prompt is required and must not exceed 64 KiB")
 	}
-	if request.Dialect == "async" {
+	if request.Dialect == "async" && request.Model == dto.Banana3ImageModel {
 		if err := normalizeImageLayering(&request, fields); err != nil {
 			return request, err
 		}

@@ -134,7 +134,7 @@ describe('public async image API documentation', () => {
     expect(
       within(article).getByRole('heading', {
         level: 1,
-        name: 'new-api 异步图片与视频 API 接口文档',
+        name: 'new-api 异步图片、视频与音频 API 接口文档',
       })
     ).toBeVisible()
     expect(
@@ -150,6 +150,18 @@ describe('public async image API documentation', () => {
     expect(
       within(article).getByRole('heading', { name: '4.5 图片超分' })
     ).toHaveAttribute('id', '45-图片超分')
+    expect(
+      within(article).getByRole('cell', { name: 'POST /v1/audio/generations' })
+    ).toBeInTheDocument()
+    expect(
+      within(article).getByRole('cell', {
+        name: 'GET /v1/audio/generations/{id}',
+      })
+    ).toBeInTheDocument()
+    expect(
+      within(article).getByRole('heading', { name: '11. 异步音频' })
+    ).toHaveAttribute('id', '11-异步音频')
+    expect(article).toHaveTextContent('seed-audio-1.5')
     expect(article).toHaveTextContent('upscale-file-001')
     expect(article).toHaveTextContent('公开图片查询省略 result_source')
     expect(article.querySelector('pre code')).toHaveTextContent(

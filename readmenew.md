@@ -2,7 +2,7 @@
 
 ## Drama Seed Audio 1.5（2026-12-13，未发布）
 
-Drama `1.1.14` 新增 `seed-audio-1.5`，支持提示词生成音频、图片或音频参考，以及视频配音。用 `POST /v1/audio/generations` 提交并通过同路径下的任务号查询，完成后返回音频或配音视频链接。提交需要幂等键，按次计费。 [调用与渠道配置](wiki/11-视频接入配置与注意事项.md#drama-seed-audio-20261213) · [12 月台账](wiki/17-2026年12月代码变更台账.md#drama-seed-audio-20261213)
+Drama `1.1.14` 新增 `seed-audio-1.5`，支持提示词生成音频、图片或音频参考，以及视频配音。用 `POST /v1/audio/generations` 提交并通过同路径下的任务号查询，完成后返回音频或配音视频链接。提交需要幂等键，按次计费。 [用户 API 文档](异步生图API接口文档-用户版.md#11-异步音频) · [渠道配置](wiki/11-视频接入配置与注意事项.md#drama-seed-audio-20261213) · [12 月台账](wiki/17-2026年12月代码变更台账.md#drama-seed-audio-20261213)
 
 媒体设置的混合渠道池支持按型号配置音频，首发候选使用池成员权重，幂等重试沿用原账号。隔离实例配置 `default` 音频池，使用真实 Drama 渠道 22 完成提交、轮询、MP3 下载及单次扣费验证。 [渠道池配置](wiki/11-视频接入配置与注意事项.md#drama-seed-audio-pool-20261213)
 
@@ -19,6 +19,8 @@ Drama `1.1.14` 新增 `seed-audio-1.5`，支持提示词生成音频、图片或
 渠道 130 可设置 `sync_upstream: true`，由现有异步图片任务的后台工作进程同步调用 Gemini 拆层。API 仍通过 `query_url` 交付成品，PNG 按实际张数计费。 [渠道配置](wiki/03-异步图像系统.md#banana-3-layering-20261212) · [12 月台账](wiki/17-2026年12月代码变更台账.md#banana-3-sync-upstream-png-20261213)
 
 同模型渠道池可混合普通生图、PNG 拆层及分层 SVG 的渠道。拆层模式、操作、分辨率和目标张数参与选路及可重试换线。 [渠道池规则](wiki/03-异步图像系统.md#banana-3-layering-20261212) · [12 月台账](wiki/17-2026年12月代码变更台账.md#banana-3-layering-policy-routing-20261213)
+
+异步拆层参数仅在 Banana 3 请求中按拆层规则解析。其他模型的 JSON 和 multipart 同名扩展参数继续按既有规则处理。 [兼容说明](wiki/03-异步图像系统.md#banana-3-layering-20261212)
 
 ## 异步 PNG 成品转 JPG（2026-12-09）
 

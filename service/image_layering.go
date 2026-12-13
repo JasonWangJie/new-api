@@ -22,7 +22,6 @@ func normalizeImageLayering(request *AsyncImageRequest, fields map[string]common
 		if common.Unmarshal(raw, &request.OutputMode) != nil || !slices.Contains([]string{"standard", dto.ImageOutputLayers, dto.ImageOutputSVGLayers}, request.OutputMode) {
 			return errors.New("output_mode must be standard, layers or svg_layers")
 		}
-		delete(fields, "output_mode")
 	}
 	if raw, present := fields["layer_count"]; present {
 		if request.OutputMode != dto.ImageOutputLayers || common.Unmarshal(raw, &request.LayerCount) != nil || request.LayerCount < 2 || request.LayerCount > dto.MaxImageLayerResults {
@@ -34,7 +33,8 @@ func normalizeImageLayering(request *AsyncImageRequest, fields map[string]common
 		request.OutputMode = ""
 		return nil
 	}
-	if request.Model != dto.Banana3ImageModel || request.Count != 1 || request.ReferenceImageCount() > 1 {
+	delete(fields, "output_mode")
+	if request.Count != 1 || request.ReferenceImageCount() > 1 {
 		return errors.New("image layering requires gemini-nano-banana-3, n=1 and at most one reference image")
 	}
 	for _, name := range []string{"mask", "layer", "layer_max_count", "layerMaxCount", "max_layers", "task", "async", "contents", "generationConfig", "generation_config", "extra_body", "parameters", "sequential_image_generation_options", "output_format", "background"} {

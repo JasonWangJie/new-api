@@ -184,7 +184,29 @@ test('one example per image or video scenario uses a model placeholder and copie
     .filter((group) =>
       group.querySelector('pre code')?.textContent?.includes('--data ')
     )
-  expect(requests).toHaveLength(7)
+  expect(requests).toHaveLength(scenarios.length + 2)
+  for (const [title, mode, endpoint] of [
+    [
+      'Split a reference image into PNG layers',
+      'layers',
+      '/v1/images/edits_async',
+    ],
+    [
+      'Generate a layered SVG from text',
+      'svg_layers',
+      '/v1/images/generations_async',
+    ],
+  ]) {
+    const example = screen.getByRole('group', { name: title })
+    const command = example.querySelector('pre code')?.textContent ?? ''
+    const body = JSON.parse(command.match(/--data '([\s\S]*)'$/)?.[1] ?? '{}')
+    expect(command).toContain(`https://gateway.example${endpoint}`)
+    expect(body).toMatchObject({
+      model: 'gemini-nano-banana-3',
+      output_mode: mode,
+    })
+    expect(body).not.toHaveProperty('provider')
+  }
   const edit = screen.getByRole('group', { name: 'Edit a reference image' })
   expect(edit).toHaveTextContent('"image": "https://cdn.example/source.png"')
   await userEvent
@@ -200,7 +222,7 @@ test('one example per image or video scenario uses a model placeholder and copie
 test('output options state model scope and frame bounds without adding format-specific request cards', () => {
   render(<AsyncImageGuide />)
   expect(
-    screen.getByText(/GIF, SVG and frame controls are limited/)
+    screen.getByText(/GIF and SVG output_format values and frame controls/)
   ).toHaveTextContent('gpt-image-2.6-flare and gpt-image-2.6-sunburst')
   expect(screen.getByRole('row', { name: /frame_count/ })).toHaveTextContent(
     '2-16 frames, default 9'
