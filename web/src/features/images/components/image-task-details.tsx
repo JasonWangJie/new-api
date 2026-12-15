@@ -35,6 +35,7 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { formatTimestampToDate } from '@/lib/format'
+import { ArtifactMedia } from '@/features/usage-logs/components/task-artifacts'
 import { cn } from '@/lib/utils'
 
 import {
@@ -351,7 +352,10 @@ export function ImageTaskDetails(props: {
         })
       ),
     enabled:
-      !resultExpired && results.length > 0 && data?.media_type !== 'video',
+      !resultExpired &&
+      results.length > 0 &&
+      data?.media_type !== 'video' &&
+      data?.media_type !== 'audio',
     staleTime: 60_000,
   })
   const isVideo = data?.media_type === 'video'
@@ -360,7 +364,12 @@ export function ImageTaskDetails(props: {
         /^https?:\/\//i.test(reference.url)
       )
     : []
-  if (!isVideo && props.admin && data?.reference_urls) {
+  if (
+    !isVideo &&
+    data?.media_type !== 'audio' &&
+    props.admin &&
+    data?.reference_urls
+  ) {
     try {
       const parsed: unknown = JSON.parse(data.reference_urls)
       if (Array.isArray(parsed)) {
@@ -402,6 +411,9 @@ export function ImageTaskDetails(props: {
     (data?.can_retest ||
       data?.retest_unavailable_reason === 'request_expired' ||
       data?.retest_unavailable_reason === 'request_unavailable')
+  let generatedResultsTitle = 'Generated images'
+  if (data?.media_type === 'video') generatedResultsTitle = 'Generated videos'
+  if (data?.media_type === 'audio') generatedResultsTitle = 'Generated audio'
   return (
     <Dialog
       open
@@ -1152,11 +1164,7 @@ export function ImageTaskDetails(props: {
             </DetailSection>
           )}
           <DetailSection
-            title={t(
-              data.media_type === 'video'
-                ? 'Generated videos'
-                : 'Generated images'
-            )}
+            title={t(generatedResultsTitle)}
             accentClassName='border-l-4 border-l-emerald-500/70'
             action={
               <span className='text-muted-foreground text-xs'>
@@ -1201,8 +1209,34 @@ export function ImageTaskDetails(props: {
                 }
               />
             )}
+            {!resultExpired && data.media_type === 'audio' && results.length > 0 && (
+              <div className='space-y-3'>
+                {results.map((result) => (
+                  <div key={result.key || result.id} className='space-y-2'>
+                    <ArtifactMedia
+                      artifact={{
+                        key: result.key || String(result.id),
+                        type: 'audio',
+                        content_url: result.url || result.view_url,
+                      }}
+                      mediaUrl={result.url || result.view_url}
+                      onError={() => void task.refetch()}
+                    />
+                    <a
+                      className='text-primary text-sm underline-offset-4 hover:underline'
+                      href={result.url || result.view_url}
+                      download
+                      rel='noreferrer'
+                    >
+                      {t('Download')}
+                    </a>
+                  </div>
+                ))}
+              </div>
+            )}
             {!resultExpired &&
               data.media_type !== 'video' &&
+              data.media_type !== 'audio' &&
               images.isLoading && (
                 <p role='status' className='text-muted-foreground text-sm'>
                   {t('Loading...')}
@@ -1210,6 +1244,7 @@ export function ImageTaskDetails(props: {
               )}
             {!resultExpired &&
               data.media_type !== 'video' &&
+              data.media_type !== 'audio' &&
               images.isError && (
                 <p role='alert' className='text-destructive text-sm'>
                   {images.error.message}
@@ -1217,6 +1252,7 @@ export function ImageTaskDetails(props: {
               )}
             {!resultExpired &&
               data.media_type !== 'video' &&
+              data.media_type !== 'audio' &&
               (images.data?.length ? (
                 <ImageResults images={images.data} previewMode='original' />
               ) : (

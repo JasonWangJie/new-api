@@ -172,6 +172,34 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Create(&model.ImageStorageProfile{ProfileId: "presentation-profile", Provider: "local", Class: "temporary", Root: "private-storage-canary"}).Error)
 			require.NoError(t, db.Create(&model.ImageStorageObject{ObjectId: "presentation-output", ProfileId: "presentation-profile", ObjectKey: "private-object-canary", Width: 2048, Height: 1186, Status: "active"}).Error)
 			require.NoError(t, db.Create(&model.AsyncImageResult{TaskId: task.TaskId, ImageIndex: 0, ObjectId: "presentation-output"}).Error)
+			t.Run("audio task appears in searchable media center and detail", func(t *testing.T) {
+				audio := model.Task{TaskID: "task_seed_audio_list", CreatedAt: now - 30, UpdatedAt: now - 20, SubmitTime: now - 30, Platform: "drama", UserId: 101, Group: "default", ChannelId: 301, Quota: 1750000, Action: "generate_audio", Status: model.TaskStatusQueued, Properties: model.Properties{OriginModelName: "seed-audio-1.5"}, PrivateData: model.TaskPrivateData{TokenId: 201}}
+				audio.SetData(map[string]any{"model": "seed-audio-1.5", "status": "queued"})
+				require.NoError(t, db.Create(&audio).Error)
+				t.Cleanup(func() { assert.NoError(t, db.Delete(&audio).Error) })
+				date := time.Unix(audio.CreatedAt, 0).UTC().Format(time.DateOnly)
+				for _, admin := range []bool{false, true} {
+					recorder := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(recorder)
+					c.Set("id", 101)
+					c.Request = httptest.NewRequest(http.MethodGet, "/?media_type=audio&q=seed-audio-1.5&start_date="+date+"&end_date="+date, nil)
+					ListMediaTasks(c, admin)
+					require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+					var list struct{ Data struct{ Items []gin.H } }
+					require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &list))
+					require.Len(t, list.Data.Items, 1)
+					assert.Equal(t, "audio", list.Data.Items[0]["media_type"])
+					assert.Equal(t, "seed-audio-1.5", list.Data.Items[0]["model"])
+				}
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Set("id", 101)
+				c.Params = gin.Params{{Key: "task_id", Value: audio.TaskID}}
+				c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+				GetMediaTask(c, false)
+				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+				assert.Contains(t, recorder.Body.String(), `"media_type":"audio"`)
+			})
 			t.Run("failed video duration uses its current attempt event", func(t *testing.T) {
 				jobs := []model.AsyncMediaJob{
 					{TaskId: "task_duration_failed", Status: "failed", BillingStatus: "refunded"},

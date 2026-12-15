@@ -804,6 +804,7 @@ function TaskCenterSession({
           { value: '', label: t('All') },
           { value: 'image', label: t('Image') },
           { value: 'video', label: t('Video') },
+          { value: 'audio', label: t('Audio') },
         ]}
         onChange={(value) =>
           setDraft((previous) => ({

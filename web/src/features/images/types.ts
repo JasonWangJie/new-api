@@ -179,7 +179,7 @@ export type ImageTask = {
   can_retest?: boolean
   retest_unavailable_reason?: string
   retest_retain_until?: number
-  media_type?: 'image' | 'video'
+  media_type?: 'image' | 'video' | 'audio'
   provider?: string
   stage?: string
   storage_status?: string

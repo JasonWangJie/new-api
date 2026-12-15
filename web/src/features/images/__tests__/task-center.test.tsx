@@ -3675,6 +3675,30 @@ test.each([
   }
 )
 
+test.each([false, true])(
+  'media type filter can select audio tasks (admin=%s)',
+  async (admin) => {
+    vi.mocked(getImageTasks).mockResolvedValue({
+      items: [task],
+      total: 1,
+      pages: 1,
+      stats: {},
+    })
+    const user = userEvent.setup()
+    mount(<ImageTaskCenter admin={admin} />)
+    await screen.findByRole('button', { name: task.id })
+    await user.click(screen.getByRole('button', { name: 'More filters' }))
+    await user.click(screen.getByRole('combobox', { name: 'Media type' }))
+    await user.click(screen.getByRole('option', { name: 'Audio' }))
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }))
+    await waitFor(() =>
+      expect(
+        vi.mocked(getImageTasks).mock.calls.at(-1)?.[1].get('media_type')
+      ).toBe('audio')
+    )
+  }
+)
+
 test.each([
   { admin: false, scope: 'user' },
   { admin: true, scope: 'administrator' },

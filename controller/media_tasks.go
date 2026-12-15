@@ -604,6 +604,172 @@ func videoTaskViewJobs(ctx context.Context) *gorm.DB {
 		Select("async_media_jobs.*, (?) AS failed_at", videoTaskFailureTime())
 }
 
+const audioTaskAction = "generate_audio"
+
+func audioTaskStatusExpression() clause.Expr {
+	return gorm.Expr(`CASE
+		WHEN status IN ('NOT_START', 'SUBMITTED', 'QUEUED') THEN 'queued'
+		WHEN status = 'IN_PROGRESS' THEN 'invoking'
+		WHEN status = 'SUCCESS' THEN 'succeeded'
+		WHEN status = 'UNKNOWN' THEN 'execution_unknown'
+		ELSE 'failed' END`)
+}
+
+func audioTaskBillingStatusExpression() clause.Expr {
+	return gorm.Expr(`CASE
+		WHEN status = 'SUCCESS' THEN 'settled'
+		WHEN status = 'FAILURE' AND quota = 0 THEN 'refunded'
+		WHEN status = 'FAILURE' THEN 'failed'
+		WHEN status = 'UNKNOWN' THEN 'unknown'
+		ELSE 'reserved' END`)
+}
+
+func audioTaskModelExpression() string {
+	switch common.MainDatabaseType() {
+	case common.DatabaseTypeMySQL:
+		return "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(properties, '$.origin_model_name')), JSON_UNQUOTE(JSON_EXTRACT(data, '$.model')), ''))"
+	case common.DatabaseTypePostgreSQL:
+		return "LOWER(COALESCE(properties->>'origin_model_name', data->>'model', ''))"
+	default:
+		return "LOWER(COALESCE(json_extract(properties, '$.origin_model_name'), json_extract(data, '$.model'), ''))"
+	}
+}
+
+func audioTaskTokenExpression() string {
+	switch common.MainDatabaseType() {
+	case common.DatabaseTypeMySQL:
+		return "JSON_UNQUOTE(JSON_EXTRACT(private_data, '$.token_id'))"
+	case common.DatabaseTypePostgreSQL:
+		return "private_data->>'token_id'"
+	default:
+		return "json_extract(private_data, '$.token_id')"
+	}
+}
+
+func audioTaskModel(task model.Task) string {
+	if modelName := strings.TrimSpace(task.Properties.OriginModelName); modelName != "" {
+		return modelName
+	}
+	var payload struct {
+		Model string `json:"model"`
+	}
+	if task.GetData(&payload) == nil {
+		return strings.TrimSpace(payload.Model)
+	}
+	return ""
+}
+
+func audioTaskView(c *gin.Context, task model.Task, admin, detail bool) (gin.H, []gin.H, error) {
+	createdAt := task.CreatedAt
+	if createdAt == 0 {
+		createdAt = task.SubmitTime
+	}
+	status := "failed"
+	progress := 100
+	switch task.Status {
+	case model.TaskStatusNotStart, model.TaskStatusSubmitted, model.TaskStatusQueued:
+		status, progress = "queued", 0
+	case model.TaskStatusInProgress:
+		status, progress = "invoking", 10
+	case model.TaskStatusSuccess:
+		status = "succeeded"
+	case model.TaskStatusUnknown:
+		status = "execution_unknown"
+	}
+	modelName := audioTaskModel(task)
+	tokenID := task.PrivateData.TokenId
+	view := gin.H{
+		"id": task.TaskID, "task_id": task.TaskID, "media_type": "audio",
+		"platform": string(task.Platform), "provider": string(task.Platform),
+		"protocol": "openai_audio", "model": modelName, "request_type": task.Action,
+		"status": status, "stage": mediaStage(status), "progress": progress,
+		"billing_status": audioTaskBillingStatus(task), "storage_status": "upstream",
+		"quota": task.Quota, "cost": float64(task.Quota) / common.QuotaPerUnit,
+		"group": task.Group, "api_key_id": tokenID, "api_key_name": "",
+		"image_count": 0, "result_count": 0, "created_at": createdAt,
+		"started_at": task.StartTime, "finished_at": task.FinishTime, "expires_at": 0,
+		"next_attempt_at": 0, "retry_count": 0, "storage_retry_count": 0,
+		"error_message": "", "error_code": "", "prompt_summary": "",
+		"requested_size": "", "actual_size": "", "aspect_ratio": "",
+		"can_resume": false, "can_terminate": false, "storage_providers": []string{},
+	}
+	if admin {
+		view["user_id"], view["channel_id"] = task.UserId, task.ChannelId
+		var user model.User
+		if err := model.DB.WithContext(c.Request.Context()).Select("username,display_name").Where("id = ?", task.UserId).Take(&user).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, err
+		}
+		view["user_name"] = user.DisplayName
+		if user.DisplayName == "" {
+			view["user_name"] = user.Username
+		}
+		var channel model.Channel
+		if err := model.DB.WithContext(c.Request.Context()).Select("name").Where("id = ?", task.ChannelId).Take(&channel).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, err
+		}
+		view["channel_name"] = channel.Name
+		view["upstream_task_id"] = task.PrivateData.UpstreamTaskID
+	}
+	if tokenID > 0 {
+		var token model.Token
+		if err := model.DB.WithContext(c.Request.Context()).Select("name").Where("id = ? AND user_id = ?", tokenID, task.UserId).Take(&token).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, err
+		}
+		view["api_key_name"] = token.Name
+	}
+	if task.Status == model.TaskStatusFailure {
+		view["error_message"] = service.PublicTaskFailureReason(&task)
+	}
+	if task.FinishTime > 0 {
+		view["duration_ms"] = max(0, task.FinishTime-createdAt) * 1000
+	}
+	if detail && admin {
+		view["billing_channel_id"] = task.BillingChannelID()
+	}
+	results := make([]gin.H, 0, 1)
+	if task.Status != model.TaskStatusSuccess {
+		return view, results, nil
+	}
+	artifacts, err := projectTaskArtifacts(&task)
+	if err != nil {
+		return nil, nil, err
+	}
+	for index, artifact := range artifacts {
+		artifactType := artifact.Type
+		if artifactType == "file" {
+			artifactType = "audio"
+		}
+		contentURL, err := service.BuildTaskArtifactContentURL(task.TaskID, artifact.Key)
+		if err != nil {
+			return nil, nil, err
+		}
+		results = append(results, gin.H{
+			"id": task.ID, "image_index": index, "key": artifact.Key,
+			"type": artifactType, "url": contentURL, "view_url": contentURL,
+			"content_type": artifact.MimeType, "width": 0, "height": 0,
+			"byte_size": 0, "checksum": "", "expires_at": 0,
+		})
+	}
+	view["result_count"] = len(results)
+	return view, results, nil
+}
+
+func audioTaskBillingStatus(task model.Task) string {
+	switch task.Status {
+	case model.TaskStatusSuccess:
+		return "settled"
+	case model.TaskStatusFailure:
+		if task.Quota == 0 {
+			return "refunded"
+		}
+		return "failed"
+	case model.TaskStatusUnknown:
+		return "unknown"
+	default:
+		return "reserved"
+	}
+}
+
 func (job videoTaskViewJob) view(c *gin.Context, admin, detail bool) (gin.H, []gin.H, error) {
 	view, results, err := videoJobView(c, job.AsyncMediaJob, admin, detail)
 	if err == nil && view["finished_at"] == int64(0) && job.FailedAt > 0 {
@@ -619,6 +785,23 @@ func GetMediaTask(c *gin.Context, admin bool) {
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
+	audioQuery := model.DB.WithContext(c.Request.Context()).Where("task_id = ? AND action = ?", c.Param("task_id"), audioTaskAction)
+	if !admin {
+		audioQuery = audioQuery.Where("user_id = ?", c.GetInt("id"))
+	}
+	var audioTask model.Task
+	if err := audioQuery.Take(&audioTask).Error; err == nil {
+		view, results, err := audioTaskView(c, audioTask, admin, true)
+		if err != nil {
+			imageManagementError(c, http.StatusServiceUnavailable, err)
+			return
+		}
+		imageManagementData(c, gin.H{"task": view, "results": results, "events": []model.AsyncMediaEvent{}})
+		return
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		imageManagementError(c, http.StatusServiceUnavailable, err)
+		return
+	}
 	query := videoTaskViewJobs(c.Request.Context()).Where("task_id = ?", c.Param("task_id"))
 	if !admin {
 		query = query.Where("user_id = ?", c.GetInt("id"))
@@ -1087,9 +1270,11 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 		return
 	}
 	videos := model.DB.WithContext(c.Request.Context()).Model(&model.AsyncMediaJob{})
+	audios := model.DB.WithContext(c.Request.Context()).Model(&model.Task{}).Where("action = ?", audioTaskAction)
 	if !admin {
 		userID := c.GetInt("id")
 		videos = videos.Where("user_id = ?", userID)
+		audios = audios.Where("user_id = ?", userID)
 		ownerSubject := model.DB.WithContext(c.Request.Context()).Model(&model.User{}).
 			Select("COALESCE(canvas_subject, '')").Where("id = ?", userID)
 		previousAccounts := model.DB.WithContext(c.Request.Context()).Model(&model.CanvasGrant{}).
@@ -1097,19 +1282,30 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 		videos = videos.Where("token_id NOT IN (?)", previousAccounts)
 	}
 	mediaType := c.Query("media_type")
-	if mediaType != "" && mediaType != "image" && mediaType != "video" {
+	if mediaType != "" && mediaType != "image" && mediaType != "video" && mediaType != "audio" {
 		imageManagementError(c, 400, errors.New("Invalid media type"))
 		return
 	}
 	if mediaType == "image" {
 		videos = videos.Where("1 = 0")
+		audios = audios.Where("1 = 0")
 	}
 	if mediaType == "video" {
 		images = images.Where("1 = 0")
+		audios = audios.Where("1 = 0")
+	}
+	if mediaType == "audio" {
+		images = images.Where("1 = 0")
+		videos = videos.Where("1 = 0")
 	}
 	for key, column := range map[string]string{"task_id": "task_id", "group": "group", "api_key_id": "token_id", "user_id": "user_id", "channel_id": "channel_id", "provider": "provider"} {
 		if value := c.Query(key); value != "" {
 			videos = videos.Where(clause.Eq{Column: column, Value: value})
+			if key == "api_key_id" {
+				audios = audios.Where(audioTaskTokenExpression()+" = ?", value)
+			} else if key != "provider" {
+				audios = audios.Where(clause.Eq{Column: column, Value: value})
+			}
 		}
 	}
 	if provider := c.Query("provider"); provider != "" {
@@ -1117,23 +1313,35 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 	}
 	if platform := c.Query("platform"); platform != "" {
 		videos = videos.Where("provider = ?", platform)
+		audios = audios.Where("platform = ?", platform)
 	}
 	if protocol := c.Query("protocol"); protocol != "" && protocol != "openai_video" {
 		videos = videos.Where("1 = 0")
 	}
+	if protocol := c.Query("protocol"); protocol != "" && protocol != "openai_audio" {
+		audios = audios.Where("1 = 0")
+	}
 	if kind := c.Query("request_type"); kind != "" {
 		if kind == "video" {
 			images = images.Where("1 = 0")
+			audios = audios.Where("1 = 0")
+		} else if kind == audioTaskAction {
+			images = images.Where("1 = 0")
+			videos = videos.Where("1 = 0")
 		} else if kind == "text_to_video" {
 			videos = videos.Where("NOT EXISTS(SELECT 1 FROM tasks WHERE tasks.task_id = async_media_jobs.task_id AND tasks.user_id = async_media_jobs.user_id AND tasks.action <> ?)", kind)
+			audios = audios.Where("1 = 0")
 		} else if kind == "image_to_video" || kind == "remix" || kind == "extend" || kind == "video_to_video" {
 			videos = videos.Where("EXISTS(SELECT 1 FROM tasks WHERE tasks.task_id = async_media_jobs.task_id AND tasks.user_id = async_media_jobs.user_id AND tasks.action = ?)", kind)
+			audios = audios.Where("1 = 0")
 		} else {
 			videos = videos.Where("1 = 0")
+			audios = audios.Where("1 = 0")
 		}
 	}
 	if storage := c.Query("storage_provider"); storage != "" && storage != "local" {
 		videos = videos.Where("1 = 0")
+		audios = audios.Where("1 = 0")
 	}
 	// Use the same execution outcome for filtering, statistics and task details;
 	// file retention is represented separately by result_expired.
@@ -1181,14 +1389,19 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 		WHEN EXISTS(SELECT 1 FROM tasks WHERE tasks.task_id = async_media_jobs.task_id
 			AND tasks.user_id = async_media_jobs.user_id AND tasks.status = 'FAILURE') THEN 'failed'
 		ELSE billing_status END`)
+	audioStatus := audioTaskStatusExpression()
+	audioBillingStatus := audioTaskBillingStatusExpression()
 	if status := c.Query("status"); status != "" {
 		videos = videos.Where("(?) = ?", videoStatus, status)
+		audios = audios.Where("(?) = ?", audioStatus, status)
 	}
 	if billingStatus := c.Query("billing_status"); billingStatus != "" {
 		videos = videos.Where("(?) = ?", videoBillingStatus, billingStatus)
+		audios = audios.Where("(?) = ?", audioBillingStatus, billingStatus)
 	}
 	if pattern := mediaTaskSearchPattern(c.Query("model")); pattern != "" {
 		videos = videos.Where("LOWER(model) LIKE ? ESCAPE '!'", pattern)
+		audios = audios.Where(audioTaskModelExpression()+" LIKE ? ESCAPE '!'", pattern)
 	}
 	if pattern := mediaTaskSearchPattern(c.Query("q")); pattern != "" {
 		matches := model.DB.WithContext(c.Request.Context()).Where("LOWER(task_id) LIKE ? ESCAPE '!' OR LOWER(model) LIKE ? ESCAPE '!'", pattern, pattern)
@@ -1197,6 +1410,12 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 			matches = matches.Or("channel_id IN (?)", channels)
 		}
 		videos = videos.Where(matches)
+		audioMatches := model.DB.WithContext(c.Request.Context()).Where("LOWER(task_id) LIKE ? ESCAPE '!' OR "+audioTaskModelExpression()+" LIKE ? ESCAPE '!'", pattern, pattern)
+		if admin {
+			channels := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Select("id").Where("LOWER(name) LIKE ? ESCAPE '!'", pattern)
+			audioMatches = audioMatches.Or("channel_id IN (?)", channels)
+		}
+		audios = audios.Where(audioMatches)
 	}
 	location, err := time.LoadLocation(c.DefaultQuery("timezone", "UTC"))
 	if err != nil {
@@ -1222,8 +1441,10 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 		}
 		if boundary.end {
 			videos = videos.Where("created_at < ?", date.AddDate(0, 0, 1).Unix())
+			audios = audios.Where("COALESCE(NULLIF(created_at, 0), submit_time) < ?", date.AddDate(0, 0, 1).Unix())
 		} else {
 			videos = videos.Where("created_at >= ?", date.Unix())
+			audios = audios.Where("COALESCE(NULLIF(created_at, 0), submit_time) >= ?", date.Unix())
 		}
 	}
 	if stage := c.Query("stage"); stage != "" {
@@ -1235,9 +1456,11 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 		}
 		images = images.Where("status IN ?", selected)
 		videos = videos.Where("(?) IN ?", videoStatus, selected)
+		audios = audios.Where("(?) IN ?", audioStatus, selected)
 	}
 	videoProjection := "task_id, created_at, (?) AS status, COALESCE((SELECT quota FROM tasks WHERE tasks.task_id = async_media_jobs.task_id AND tasks.user_id = async_media_jobs.user_id LIMIT 1), quota) AS quota, (?) AS billing_status, 0 AS image_count, COALESCE(NULLIF((SELECT finish_time FROM tasks WHERE tasks.task_id = async_media_jobs.task_id AND tasks.user_id = async_media_jobs.user_id LIMIT 1), 0), (?)) AS finished_at, CASE WHEN provider = 'drama' THEN COALESCE((SELECT updated_at FROM tasks WHERE tasks.task_id = async_media_jobs.task_id AND tasks.user_id = async_media_jobs.user_id LIMIT 1), created_at) ELSE created_at END AS updated_at, 'video' AS media_type"
-	union := model.DB.Raw("? UNION ALL ?", images.Select("task_id, created_at, status, quota, billing_status, image_count, finished_at, updated_at, 'image' AS media_type"), videos.Select(videoProjection, videoStatus, videoBillingStatus, videoTaskFailureTime()))
+	audioProjection := "task_id, COALESCE(NULLIF(created_at, 0), submit_time) AS created_at, (?) AS status, quota, (?) AS billing_status, 0 AS image_count, finish_time AS finished_at, updated_at, 'audio' AS media_type"
+	union := model.DB.Raw("? UNION ALL ? UNION ALL ?", images.Select("task_id, created_at, status, quota, billing_status, image_count, finished_at, updated_at, 'image' AS media_type"), videos.Select(videoProjection, videoStatus, videoBillingStatus, videoTaskFailureTime()), audios.Select(audioProjection, audioStatus, audioBillingStatus))
 	query := model.DB.WithContext(c.Request.Context()).Table("(?) AS media_tasks", union)
 	sortBy := c.DefaultQuery("sort_by", "created_at")
 	if !slices.Contains([]string{"created_at", "finished_at", "updated_at", "status", "quota", "image_count"}, sortBy) {
@@ -1257,12 +1480,14 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 		imageManagementError(c, 503, err)
 		return
 	}
-	imageIDs, videoIDs := make([]string, 0), make([]string, 0)
+	imageIDs, videoIDs, audioIDs := make([]string, 0), make([]string, 0), make([]string, 0)
 	for _, row := range rows {
 		if row.MediaType == "image" {
 			imageIDs = append(imageIDs, row.TaskId)
-		} else {
+		} else if row.MediaType == "video" {
 			videoIDs = append(videoIDs, row.TaskId)
+		} else {
+			audioIDs = append(audioIDs, row.TaskId)
 		}
 	}
 	var imageTasks []model.AsyncImageTask
@@ -1304,6 +1529,21 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 		jobs = append(jobs, job.AsyncMediaJob)
 	}
 	attachVideoRefundCosts(c.Request.Context(), jobs, byID)
+	if len(audioIDs) > 0 {
+		var audioTasks []model.Task
+		if err := model.DB.WithContext(c.Request.Context()).Where("task_id IN ? AND action = ?", audioIDs, audioTaskAction).Find(&audioTasks).Error; err != nil {
+			imageManagementError(c, 503, err)
+			return
+		}
+		for _, task := range audioTasks {
+			view, _, err := audioTaskView(c, task, admin, false)
+			if err != nil {
+				imageManagementError(c, 503, err)
+				return
+			}
+			byID[task.TaskID] = view
+		}
+	}
 	ordered := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
 		ordered = append(ordered, byID[row.TaskId])
