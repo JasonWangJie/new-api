@@ -803,6 +803,8 @@ function TaskCenterSession({
         options={[
           { value: '', label: t('All') },
           { value: 'image', label: t('Image') },
+          { value: 'layers', label: t('PNG layers') },
+          { value: 'svg_layers', label: t('SVG layers') },
           { value: 'video', label: t('Video') },
           { value: 'audio', label: t('Audio') },
         ]}

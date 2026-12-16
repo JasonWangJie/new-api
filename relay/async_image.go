@@ -1419,8 +1419,7 @@ func ExtractAsyncImageOutputs(ctx context.Context, body []byte, platform string,
 
 // ExtractSingleImageOutput validates that the provider supplied one complete preview.
 func ExtractSingleImageOutput(ctx context.Context, body []byte, platform string, cfg service.ImageRuntimeConfig) (service.ImageBytes, error) {
-	cfg.ConvertAsyncPNGToJPEG = false
-	images, err := extractImageOutputs(ctx, body, platform, cfg, 1, service.DownloadAsyncImageOutput)
+	images, err := extractImageOutputs(ctx, body, platform, cfg, 1, service.DownloadImageOutput)
 	if err != nil {
 		return service.ImageBytes{}, err
 	}

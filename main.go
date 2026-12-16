@@ -343,6 +343,9 @@ func InitResources() error {
 
 	// Initialize options, should after model.InitDB()
 	if common.IsMasterNode {
+		if err := service.BackfillAsyncImageOutputModes(context.Background()); err != nil {
+			return fmt.Errorf("backfill async image output modes: %w", err)
+		}
 		if err := model.MigrateRetiredFrontendOptions(); err != nil {
 			common.SysError("failed to migrate retired frontend options: " + err.Error())
 		}

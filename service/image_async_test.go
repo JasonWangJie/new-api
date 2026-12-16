@@ -2190,6 +2190,7 @@ func TestAsyncImageFailureNoticeReadableHistoricalDiagnostics(t *testing.T) {
 		{name: "unsupported thinking level", code: "upstream_failed", publicCode: 610, message: "AI Studio 请求参数无效: 模型不支持 thinking level", summary: "当前模型不支持请求中的思考级别参数", advice: "思考级别参数"},
 		{name: "no usable output or invalid count is not assumed to exceed maximum", code: "output_parse_failed", publicCode: 609, storageFailed: true, message: "upstream must return between 1 and 128 complete images", summary: "上游未返回符合要求的完整图片结果", advice: "没有可用图片或数量不符合要求"},
 		{name: "output URL security remains enforced", code: "output_parse_failed", publicCode: 609, storageFailed: true, message: "image reference requires an HTTPS URL without credentials", summary: "上游返回的图片地址不符合安全 HTTPS 要求", advice: "联系服务方修正结果地址"},
+		{name: "anonymous output URL requires a public address", code: "output_parse_failed", publicCode: 609, storageFailed: true, message: "image result address is not public", summary: "上游图片成品需要公网 HTTP 或 HTTPS 链接", advice: "不含内嵌账号密码"},
 		{name: "explicit content rejection is distinguished from unknown", code: "upstream_failed", publicCode: 610, message: "The request violates content policies", summary: "上游因内容规则拒绝了本次请求", advice: "提示词和参考素材"},
 		{name: "output policy rejection with typographic apostrophe", code: "upstream_failed", publicCode: 610, message: "We’re so sorry, but the image we created may violate our content policies. If you think we got it wrong, please retry or edit your prompt.", summary: "上游因内容规则拒绝了本次请求", advice: "提示词和参考素材"},
 		{name: "input policy rejection with ASCII apostrophe", code: "upstream_failed", publicCode: 610, message: "We're so sorry, but the prompt may violate our content policies. If you think we got it wrong, please retry or edit your prompt.", summary: "上游因内容规则拒绝了本次请求", advice: "提示词和参考素材"},
@@ -5720,7 +5721,13 @@ type imagePeerFixture struct {
 }
 
 func (fixture *imagePeerFixture) RemoteAddr() net.Addr { return fixture.peer }
-func (fixture *imagePeerFixture) Close() error         { fixture.closed = true; return nil }
+func (fixture *imagePeerFixture) Close() error {
+	if fixture.Conn != nil {
+		return fixture.Conn.Close()
+	}
+	fixture.closed = true
+	return nil
+}
 
 func TestAsyncImageReferenceDNSRedirectAndConnectedPeer(t *testing.T) {
 	cfg := DefaultImageRuntimeConfig()
@@ -5739,7 +5746,7 @@ func TestAsyncImageReferenceDNSRedirectAndConnectedPeer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			peer := &imagePeerFixture{peer: &net.TCPAddr{IP: net.ParseIP(tc.peer), Port: 443}}
 			var target string
-			client := imageReferenceClient(cfg, imageResolverFixture{tc.addresses}, func(_ context.Context, _, address string) (net.Conn, error) { target = address; return peer, nil })
+			client := imageReferenceClient(cfg, imageResolverFixture{tc.addresses}, func(_ context.Context, _, address string) (net.Conn, error) { target = address; return peer, nil }, ValidateImageReferenceURL)
 			conn, err := client.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "reference.example:443")
 			assert.Equal(t, tc.reject, err != nil)
 			assert.Equal(t, tc.dialed, target != "")
@@ -5753,17 +5760,67 @@ func TestAsyncImageReferenceDNSRedirectAndConnectedPeer(t *testing.T) {
 				require.NotNil(t, conn)
 				require.NoError(t, conn.Close())
 			}
+			origin := &url.URL{Scheme: "https", Host: "reference.example"}
+			via := []*http.Request{{URL: origin}}
 			for _, location := range []string{"https://127.0.0.1/private", "http://reference.example/x", "https://user:secret@reference.example/x"} {
 				parsed, parseErr := url.Parse(location)
 				require.NoError(t, parseErr)
-				assert.Error(t, client.CheckRedirect(&http.Request{URL: parsed}, []*http.Request{{}}))
+				assert.Error(t, client.CheckRedirect(&http.Request{URL: parsed}, via))
 			}
 			parsed, err := url.Parse("https://public.example/x")
 			require.NoError(t, err)
-			assert.NoError(t, client.CheckRedirect(&http.Request{URL: parsed}, []*http.Request{{}}))
+			assert.NoError(t, client.CheckRedirect(&http.Request{URL: parsed}, via))
 			assert.Error(t, client.CheckRedirect(&http.Request{URL: parsed}, make([]*http.Request, cfg.DownloadRedirects+1)))
 		})
 	}
+}
+
+func TestAsyncImageOutputDownloadsPublicHTTP(t *testing.T) {
+	fixture := asyncImageBytesFixture(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("Referer"))
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, "http://public.example/image.png", http.StatusFound)
+		case "/private":
+			http.Redirect(w, r, "http://127.0.0.1/image.png", http.StatusFound)
+		case "/image.png":
+			w.Header().Set("Content-Type", fixture.ContentType)
+			_, _ = w.Write(fixture.Data)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg := DefaultImageRuntimeConfig()
+	publicIP := netip.MustParseAddr("8.8.8.8")
+	dialer := &net.Dialer{}
+	client := imageReferenceClient(cfg, imageResolverFixture{[]netip.Addr{publicIP}}, func(ctx context.Context, network, address string) (net.Conn, error) {
+		assert.Equal(t, "8.8.8.8:80", address)
+		conn, err := dialer.DialContext(ctx, network, server.Listener.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		return &imagePeerFixture{Conn: conn, peer: net.TCPAddrFromAddrPort(netip.AddrPortFrom(publicIP, 80))}, nil
+	}, validatePublicUpstreamAsyncImageURL)
+	defer client.CloseIdleConnections()
+
+	parsed, err := validatePublicUpstreamAsyncImageURL("http://public.example/start?signature=example")
+	require.NoError(t, err)
+	output, err := downloadImageURL(t.Context(), parsed, cfg, true, client)
+	require.NoError(t, err)
+	assert.Equal(t, fixture.Checksum, output.Checksum)
+	assert.Equal(t, fixture.ContentType, output.ContentType)
+
+	parsed, err = validatePublicUpstreamAsyncImageURL("http://public.example/private")
+	require.NoError(t, err)
+	_, err = downloadImageURL(t.Context(), parsed, cfg, true, client)
+	require.ErrorContains(t, err, "image result address is not public")
+
+	_, err = DownloadImageReference(t.Context(), "http://public.example/image.png", cfg)
+	require.ErrorContains(t, err, "requires an HTTPS URL")
 }
 
 func TestAsyncImageRoutingResolutionPreservesNativeDimensions(t *testing.T) {

@@ -107,8 +107,9 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 			// Rebuild the released table shape, then exercise the same startup
 			// migration against both existing data and its unique task identifier.
 			require.NoError(t, db.Migrator().DropIndex(&model.AsyncImageTask{}, "idx_image_created_task"))
+			require.NoError(t, db.Migrator().DropColumn(&model.AsyncImageTask{}, "OutputMode"))
 			legacyImage := model.AsyncImageTask{TaskId: "legacy-image-list-upgrade", UserId: 90101, TokenId: 90201, Status: model.ImageTaskSucceeded, BillingStatus: "succeeded", Quota: 120, ImageCount: 2, ResultCount: 2, PromptSummary: "historical image prompt", RequestCipher: []byte("historical encrypted request"), Attempts: `[{"channel_id":301}]`, CreatedAt: 1700000000, FinishedAt: 1700000020}
-			require.NoError(t, db.Create(&legacyImage).Error)
+			require.NoError(t, db.Omit("OutputMode").Create(&legacyImage).Error)
 			require.NoError(t, db.Migrator().DropColumn(&model.AsyncMediaJob{}, "RefundLogPayload"))
 			legacy := model.AsyncMediaJob{TaskId: "legacy-video-refund-upgrade", IdentityHash: "legacy-video-refund-identity", UserId: 90101, TokenId: 90201, Provider: "drama", Model: "legacy-video-model", Group: "refund-upgrade", Status: "execution_unknown", StorageStatus: "pending", BillingStatus: "unknown", Quota: 120, ErrorMessage: "historical video submission diagnostic", CreatedAt: 1700000000, ExpiresAt: 1800000000}
 			require.NoError(t, db.Omit("RefundLogPayload").Create(&legacy).Error)
@@ -117,6 +118,7 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 				require.NoError(t, logDB.AutoMigrate(&model.Log{}, &model.AsyncImageLogReceipt{}))
 				assert.True(t, db.Migrator().HasIndex(&model.AsyncImageTask{}, "idx_image_created_task"))
 				assert.True(t, db.Migrator().HasIndex(&model.AsyncImageTask{}, "idx_image_user_created"))
+				assert.True(t, db.Migrator().HasColumn(&model.AsyncImageTask{}, "OutputMode"))
 			}
 			var upgradedImage model.AsyncImageTask
 			require.NoError(t, db.Take(&upgradedImage, legacyImage.Id).Error)
@@ -152,6 +154,101 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Create(&model.User{Id: 102, Username: "other", AffCode: "other"}).Error)
 			require.NoError(t, db.Create(&model.Token{Id: 201, UserId: 101, Name: "Studio Key", Key: "token-secret-canary"}).Error)
 			require.NoError(t, db.Create(&model.Token{Id: 202, UserId: 102, Name: "Other user key", Key: "other-token-secret"}).Error)
+			t.Run("image_layer_media_filters", func(t *testing.T) {
+				t.Setenv("ASYNC_IMAGE_PAYLOAD_KEYS", "test:"+base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+				t.Setenv("ASYNC_IMAGE_ACTIVE_KEY_ID", "test")
+				const day = "2026-12-16"
+				historical := time.Date(2026, time.December, 16, 13, 41, 18, 0, time.FixedZone("UTC+8", 8*3600)).Unix()
+				const pngID = "asyncimg_layer-history-png"
+				const svgID = "asyncimg_layer-history-svg"
+				const failedID = "asyncimg_layer-history-failed"
+				const queuedID = "asyncimg_layer-new-svg"
+				png := model.AsyncImageTask{TaskId: pngID, Model: dto.Banana3ImageModel, UserId: 101, TokenId: 201, Status: model.ImageTaskSucceeded, ResultCount: 6, ImageCount: 6, BillingStatus: "succeeded", Quota: 120, CreatedAt: historical, FinishedAt: historical + 10, ExpiresAt: historical + 60}
+				svg := png
+				svg.TaskId, svg.ResultCount = svgID, 2
+				failed := png
+				failed.TaskId, failed.Status, failed.FinishedAt, failed.ExpiresAt = failedID, model.ImageTaskFailed, now-1, now+3600
+				failed.ResultCount, failed.ImageCount, failed.Quota, failed.RequestRetainUntil = 0, 0, 0, now+3600
+				failed.CreatedAt++
+				var err error
+				failed.RequestCipher, err = service.EncryptImagePayload([]byte(`{"output_mode":"layers"}`), "task:"+failedID)
+				require.NoError(t, err)
+				ordinary, other, unknown := png, png, failed
+				ordinary.TaskId = "asyncimg_layer-ordinary-multi-image"
+				other.TaskId, other.UserId, other.TokenId = "asyncimg_layer-other-owner", 102, 202
+				unknown.TaskId, unknown.RequestCipher = "asyncimg_layer-unknown-mode", nil
+				legacyTasks := []model.AsyncImageTask{png, svg, failed, ordinary, other, unknown}
+				require.NoError(t, db.Omit("OutputMode").Create(&legacyTasks).Error)
+				bills := []model.AsyncImageBill{
+					{TaskId: pngID, BillingRequestId: pngID, Snapshot: `{"output_mode":"layers","billing_quantity":6}`},
+					{TaskId: svgID, BillingRequestId: svgID, Snapshot: `{"output_mode":"svg_layers","billing_quantity":6}`},
+					{TaskId: ordinary.TaskId, BillingRequestId: ordinary.TaskId, Snapshot: `{"image_count":6,"expression":{"params":{"output_mode":"layers"}}}`},
+					{TaskId: other.TaskId, BillingRequestId: other.TaskId, Snapshot: `{"output_mode":"layers"}`},
+				}
+				require.NoError(t, db.Create(&bills).Error)
+				queued := model.AsyncImageTask{TaskId: queuedID, Model: dto.Banana3ImageModel, UserId: 101, TokenId: 201, Status: model.ImageTaskQueued, OutputMode: dto.ImageOutputSVGLayers, CreatedAt: historical + 20}
+				require.NoError(t, db.Create(&queued).Error)
+				t.Cleanup(func() {
+					require.NoError(t, db.Where("task_id IN ?", []string{pngID, svgID, ordinary.TaskId, other.TaskId}).Delete(&model.AsyncImageBill{}).Error)
+					require.NoError(t, db.Where("task_id IN ?", []string{pngID, svgID, failedID, ordinary.TaskId, other.TaskId, unknown.TaskId, queuedID}).Delete(&model.AsyncImageTask{}).Error)
+				})
+				for range 2 {
+					require.NoError(t, service.BackfillAsyncImageOutputModes(t.Context()))
+				}
+				for _, tc := range []struct {
+					name, filter string
+					admin        bool
+					total        int
+					succeeded    int
+					ids          []string
+				}{
+					{"historical PNG and retained failure", "layers", false, 2, 1, []string{failedID, pngID}},
+					{"new and historical SVG", "svg_layers", false, 2, 1, []string{queuedID, svgID}},
+					{"administrator sees every matching owner", "layers", true, 3, 2, []string{failedID, pngID, other.TaskId}},
+					{"pagination retains PNG statistics", "layers&page=2&page_size=1", false, 2, 1, []string{pngID}},
+					{"all images include ordinary and unclassified tasks", "image", false, 6, 3, []string{queuedID, pngID, svgID, failedID, ordinary.TaskId, unknown.TaskId}},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						recorder := httptest.NewRecorder()
+						c, _ := gin.CreateTestContext(recorder)
+						c.Set("id", 101)
+						c.Request = httptest.NewRequest(http.MethodGet, "/?q=gemini-nano-banana-3&media_type="+tc.filter+"&timezone=Asia%2FShanghai&start_date="+day+"&end_date="+day, nil)
+						ListMediaTasks(c, tc.admin)
+						require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+						var response struct {
+							Data struct {
+								Total int `json:"total"`
+								Items []struct {
+									TaskID    string `json:"task_id"`
+									MediaType string `json:"media_type"`
+								} `json:"items"`
+								Stats struct {
+									Succeeded int `json:"succeeded"`
+								} `json:"stats"`
+							} `json:"data"`
+						}
+						require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+						assert.Equal(t, tc.total, response.Data.Total)
+						assert.Equal(t, tc.succeeded, response.Data.Stats.Succeeded)
+						var ids []string
+						for _, item := range response.Data.Items {
+							assert.Equal(t, "image", item.MediaType)
+							ids = append(ids, item.TaskID)
+						}
+						assert.ElementsMatch(t, tc.ids, ids)
+					})
+				}
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodGet, "/?media_type=svg_layers&timezone=Asia%2FShanghai&start_date="+day+"&end_date="+day, nil)
+				GetImageReliability(c)
+				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+				var reliability struct {
+					Data service.ImageReliabilityReport `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &reliability))
+				assert.EqualValues(t, 2, reliability.Data.Totals.Total)
+			})
 			require.NoError(t, db.Create(&model.Channel{Id: 301, Name: "Sunburst upstream", Key: "channel-secret-canary"}).Error)
 			attempts, err := common.Marshal([]service.ImageChannelAttempt{{
 				ChannelId: 301, KeyFingerprint: "fingerprint-canary", KeyIndex: 2, StartedAt: now - 40, FinishedAt: now - 10,

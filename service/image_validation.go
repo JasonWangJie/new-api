@@ -266,7 +266,7 @@ type imageReferenceResolver interface {
 
 // Every redirect gets fresh address checks. The dial uses a checked IP literal
 // and verifies the connected peer before handing it to the HTTP transport.
-func imageReferenceClient(cfg ImageRuntimeConfig, resolver imageReferenceResolver, dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
+func imageReferenceClient(cfg ImageRuntimeConfig, resolver imageReferenceResolver, dial func(context.Context, string, string) (net.Conn, error), validateRedirectURL func(string) (*url.URL, error)) *http.Client {
 	transport := &http.Transport{TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: time.Duration(cfg.DownloadTimeout) * time.Second, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
@@ -302,34 +302,36 @@ func imageReferenceClient(cfg ImageRuntimeConfig, resolver imageReferenceResolve
 	}}
 	return &http.Client{Transport: transport, Timeout: time.Duration(cfg.DownloadTimeout) * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error {
 		if len(via) > cfg.DownloadRedirects {
-			return errors.New("image reference redirect limit exceeded")
+			return newImageValidationError("image reference redirect limit exceeded")
 		}
-		_, err := ValidateImageReferenceURL(request.URL.String())
-		return err
+		if _, err := validateRedirectURL(request.URL.String()); err != nil {
+			return err
+		}
+		previous := via[len(via)-1]
+		if request.URL.Scheme == "http" || previous.URL.Scheme == "http" {
+			request.Header.Del("Referer")
+		}
+		return nil
 	}}
 }
 
 func DownloadImageReference(ctx context.Context, raw string, cfg ImageRuntimeConfig) (ImageBytes, error) {
-	return downloadImage(ctx, raw, cfg, false)
+	return downloadImage(ctx, raw, cfg, false, ValidateImageReferenceURL)
 }
 
 // DownloadImageOutput tolerates mislabeled supported formats in upstream results.
 // References remain strict; outputs still require complete image validation.
 func DownloadImageOutput(ctx context.Context, raw string, cfg ImageRuntimeConfig) (ImageBytes, error) {
 	cfg.ConvertAsyncPNGToJPEG = false
-	return DownloadAsyncImageOutput(ctx, raw, cfg)
+	return downloadImage(ctx, raw, cfg, true, ValidateImageReferenceURL)
 }
 
-// DownloadAsyncImageOutput applies the storage format policy before staging.
+// DownloadAsyncImageOutput fetches anonymous public results and applies the storage format policy before staging.
 func DownloadAsyncImageOutput(ctx context.Context, raw string, cfg ImageRuntimeConfig) (ImageBytes, error) {
-	image, err := downloadImage(ctx, raw, cfg, true)
-	if err == nil && !image.transcoded && PublicUpstreamAsyncResultURL(raw) {
-		image.SourceURL = raw
-	}
-	return image, err
+	return downloadImage(ctx, raw, cfg, true, validatePublicUpstreamAsyncImageURL)
 }
 
-func downloadImage(ctx context.Context, raw string, cfg ImageRuntimeConfig, output bool) (ImageBytes, error) {
+func downloadImage(ctx context.Context, raw string, cfg ImageRuntimeConfig, output bool, validateURL func(string) (*url.URL, error)) (ImageBytes, error) {
 	if strings.HasPrefix(strings.ToLower(raw), "data:") {
 		meta, payload, ok := strings.Cut(raw, ",")
 		if !ok || !strings.HasSuffix(strings.ToLower(meta), ";base64") || base64.StdEncoding.DecodedLen(len(payload)) > int(cfg.DownloadMaxBytes)+2 {
@@ -344,13 +346,21 @@ func downloadImage(ctx context.Context, raw string, cfg ImageRuntimeConfig, outp
 		}
 		return ValidateImageBytes(data, meta[5:len(meta)-7], cfg.DownloadMaxBytes, cfg.DownloadMaxPixels)
 	}
-	parsed, err := ValidateImageReferenceURL(raw)
+	parsed, err := validateURL(raw)
 	if err != nil {
 		return ImageBytes{}, err
 	}
 	dialer := &net.Dialer{Timeout: time.Duration(cfg.DownloadTimeout) * time.Second}
-	client := imageReferenceClient(cfg, net.DefaultResolver, dialer.DialContext)
+	client := imageReferenceClient(cfg, net.DefaultResolver, dialer.DialContext, validateURL)
 	defer client.CloseIdleConnections()
+	image, err := downloadImageURL(ctx, parsed, cfg, output, client)
+	if err == nil && output && parsed.Scheme == "https" && !image.transcoded && PublicUpstreamAsyncResultURL(raw) {
+		image.SourceURL = raw
+	}
+	return image, err
+}
+
+func downloadImageURL(ctx context.Context, parsed *url.URL, cfg ImageRuntimeConfig, output bool, client *http.Client) (ImageBytes, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return ImageBytes{}, err
@@ -361,12 +371,14 @@ func downloadImage(ctx context.Context, raw string, cfg ImageRuntimeConfig, outp
 		var dnsError *net.DNSError
 		var networkError net.Error
 		var operationError *net.OpError
+		var validationError *imageValidationError
 		switch {
 		case ctx.Err() != nil:
 			failure.detail = "image reference download interrupted"
-		case IsImageValidationError(err):
-			var validationError *imageValidationError
-			errors.As(err, &validationError)
+		case errors.As(err, &validationError):
+			if output {
+				return ImageBytes{}, validationError
+			}
 			failure.detail = validationError.Error()
 		case errors.As(err, &dnsError):
 			failure.detail = "image reference DNS lookup failed"
@@ -499,7 +511,7 @@ func downloadPublicUpstreamAsyncImage(ctx context.Context, raw string, cfg Image
 		return ImageBytes{}, errors.New("Huahuo image delivery requires HTTPS")
 	}
 	dialer := &net.Dialer{Timeout: time.Duration(cfg.DownloadTimeout) * time.Second}
-	baseClient := imageReferenceClient(cfg, net.DefaultResolver, dialer.DialContext)
+	baseClient := imageReferenceClient(cfg, net.DefaultResolver, dialer.DialContext, ValidateImageReferenceURL)
 	client := *baseClient
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) > cfg.DownloadRedirects {
@@ -623,10 +635,10 @@ func readUpstreamAsyncImageResponse(response *http.Response, cfg ImageRuntimeCon
 func validatePublicUpstreamAsyncImageURL(raw string) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
-		return nil, errors.New("anonymous image result requires a public HTTP(S) URL without credentials")
+		return nil, newImageValidationError("anonymous image result requires a public HTTP(S) URL without credentials")
 	}
 	if ip, err := netip.ParseAddr(parsed.Hostname()); err == nil && !ImagePublicIP(ip) {
-		return nil, errors.New("image result address is not public")
+		return nil, newImageValidationError("image result address is not public")
 	}
 	return parsed, nil
 }

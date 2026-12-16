@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -1281,22 +1282,20 @@ func ListMediaTasks(c *gin.Context, admin bool) {
 			Select("token_id").Where("user_id = ?", userID).Where("subject NOT IN (?)", ownerSubject)
 		videos = videos.Where("token_id NOT IN (?)", previousAccounts)
 	}
-	mediaType := c.Query("media_type")
-	if mediaType != "" && mediaType != "image" && mediaType != "video" && mediaType != "audio" {
+	switch c.Query("media_type") {
+	case "":
+	case "image", dto.ImageOutputLayers, dto.ImageOutputSVGLayers:
+		videos = videos.Where("1 = 0")
+		audios = audios.Where("1 = 0")
+	case "video":
+		images = images.Where("1 = 0")
+		audios = audios.Where("1 = 0")
+	case "audio":
+		images = images.Where("1 = 0")
+		videos = videos.Where("1 = 0")
+	default:
 		imageManagementError(c, 400, errors.New("Invalid media type"))
 		return
-	}
-	if mediaType == "image" {
-		videos = videos.Where("1 = 0")
-		audios = audios.Where("1 = 0")
-	}
-	if mediaType == "video" {
-		images = images.Where("1 = 0")
-		audios = audios.Where("1 = 0")
-	}
-	if mediaType == "audio" {
-		images = images.Where("1 = 0")
-		videos = videos.Where("1 = 0")
 	}
 	for key, column := range map[string]string{"task_id": "task_id", "group": "group", "api_key_id": "token_id", "user_id": "user_id", "channel_id": "channel_id", "provider": "provider"} {
 		if value := c.Query(key); value != "" {

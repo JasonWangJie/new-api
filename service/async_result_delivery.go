@@ -28,7 +28,7 @@ var (
 // The caller sets the header deadline and closes the idle transport after use.
 func NewUpstreamVideoContentClient() *http.Client {
 	dialer := &net.Dialer{Timeout: AsyncResultLinkTimeout}
-	client := imageReferenceClient(ImageRuntimeConfig{DownloadTimeout: 30, DownloadRedirects: 3}, net.DefaultResolver, dialer.DialContext)
+	client := imageReferenceClient(ImageRuntimeConfig{DownloadTimeout: 30, DownloadRedirects: 3}, net.DefaultResolver, dialer.DialContext, ValidateImageReferenceURL)
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) > 3 || !publicAsyncResultLink(request.Context(), request.URL.String(), "") {
 			return errAsyncResultLinkInvalid
@@ -96,7 +96,7 @@ func ResolveUpstreamAsyncResultURL(ctx context.Context, descriptor *types.TaskCo
 	// The credentialed probe is limited to the configured provider origin.
 	// For a direct connection use the existing public-address pinned transport.
 	dialer := &net.Dialer{Timeout: AsyncResultLinkTimeout}
-	client := imageReferenceClient(ImageRuntimeConfig{DownloadTimeout: int(AsyncResultLinkTimeout / time.Second)}, net.DefaultResolver, dialer.DialContext)
+	client := imageReferenceClient(ImageRuntimeConfig{DownloadTimeout: int(AsyncResultLinkTimeout / time.Second)}, net.DefaultResolver, dialer.DialContext, ValidateImageReferenceURL)
 	transport := client.Transport.(*http.Transport)
 	transport.MaxResponseHeaderBytes = 64 << 10
 	transport.DisableCompression = true

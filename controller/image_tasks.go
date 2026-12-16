@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -20,6 +21,9 @@ import (
 
 func imageTaskListQuery(c *gin.Context, admin bool) (*gorm.DB, error) {
 	query := model.DB.WithContext(c.Request.Context()).Model(&model.AsyncImageTask{})
+	if mode := c.Query("media_type"); mode == dto.ImageOutputLayers || mode == dto.ImageOutputSVGLayers {
+		query = query.Where("output_mode = ?", mode)
+	}
 	if !admin {
 		userID := c.GetInt("id")
 		query = query.Where("user_id = ?", userID)

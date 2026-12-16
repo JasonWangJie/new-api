@@ -2,10 +2,12 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -15,6 +17,60 @@ import (
 
 func (request AsyncImageRequest) UsesImageLayering() bool {
 	return request.OutputMode == dto.ImageOutputLayers || request.OutputMode == dto.ImageOutputSVGLayers
+}
+
+// BackfillAsyncImageOutputModes recovers the mode from settlement or a retained
+// request. A NULL column identifies rows created before mode was stored.
+func BackfillAsyncImageOutputModes(ctx context.Context) error {
+	db := model.DB.WithContext(ctx)
+	now := time.Now().Unix()
+	var tasks []struct {
+		model.AsyncImageTask
+		Snapshot string
+	}
+	lastID := 0
+	for {
+		err := db.Table("async_image_tasks").
+			Select("async_image_tasks.id, async_image_tasks.task_id, async_image_tasks.status, async_image_tasks.expires_at, async_image_tasks.finished_at, async_image_tasks.request_retain_until, async_image_tasks.request_cipher, bill.snapshot").
+			Joins("LEFT JOIN async_image_bills AS bill ON bill.task_id = async_image_tasks.task_id").
+			Where("async_image_tasks.id > ? AND async_image_tasks.model = ? AND async_image_tasks.output_mode IS NULL", lastID, dto.Banana3ImageModel).
+			Where("(bill.snapshot <> '' OR async_image_tasks.request_cipher IS NOT NULL)").
+			Order("async_image_tasks.id").Limit(32).Find(&tasks).Error
+		if err != nil {
+			return err
+		}
+		if len(tasks) == 0 {
+			return nil
+		}
+		lastID = tasks[len(tasks)-1].Id
+		idsByMode := make(map[string][]int)
+		for _, task := range tasks {
+			var facts struct {
+				OutputMode string `json:"output_mode"`
+			}
+			if task.Snapshot == "" || common.UnmarshalJsonStr(task.Snapshot, &facts) != nil {
+				if len(task.RequestCipher) == 0 || task.ExpiresAt > 0 && task.ExpiresAt <= now ||
+					task.Terminal() && !task.FailedRequestRetainedAt(now) {
+					continue
+				}
+				plain, err := DecryptImagePayload(task.RequestCipher, "task:"+task.TaskId)
+				facts.OutputMode = ""
+				if err != nil || common.Unmarshal(plain, &facts) != nil {
+					continue
+				}
+			}
+			mode := facts.OutputMode
+			if mode != dto.ImageOutputLayers && mode != dto.ImageOutputSVGLayers {
+				mode = ""
+			}
+			idsByMode[mode] = append(idsByMode[mode], task.Id)
+		}
+		for mode, ids := range idsByMode {
+			if err := db.Model(&model.AsyncImageTask{}).Where("id IN ? AND output_mode IS NULL", ids).UpdateColumn("output_mode", mode).Error; err != nil {
+				return err
+			}
+		}
+	}
 }
 
 func normalizeImageLayering(request *AsyncImageRequest, fields map[string]common.RawMessage) error {

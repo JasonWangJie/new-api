@@ -28,6 +28,7 @@ var imageFailureNoticeZh = map[string]string{
 	"Ask the administrator to add or enable a compatible account, or explicitly choose a supported size or resolution before submitting a new task.":         "请管理员添加或启用支持该尺寸或分辨率的账号；也可自行选择受支持的尺寸或分辨率后新建任务。",
 	"Ask the service provider to check for missing or invalid image results; the actual image count is unknown. Do not repeat generation.":                   "上游可能没有可用图片或数量不符合要求，请联系服务方核查完整响应；实际图片数量尚未确认，请勿重复生成。",
 	"Ask the service provider to check the request format, model compatibility, and upstream request ID.":                                                    "请联系服务提供方核查请求格式、模型兼容性和上游请求 ID。",
+	"Ask the service provider for a public image link without embedded credentials.":                                                                         "请联系服务方提供不含内嵌账号密码的公网图片链接。",
 	"Ask the service provider to return a secure HTTPS image URL without embedded credentials. Keep URL safety checks enabled and do not repeat generation.": "请联系服务方修正结果地址，使用不含内嵌账号密码的安全 HTTPS 图片链接；保留地址安全校验，请勿重复生成。",
 	"Automatic retries stopped because the configured retry limit was reached. Check compatible routes and retry settings before creating a new task.":       "自动重试次数已达到配置的预算上限，已停止继续提交。请管理员检查兼容线路和重试设置后再新建任务。",
 	"Check storage or billing recovery; do not repeat generation.":                                                                                           "请检查存储或计费恢复状态，不要重复生成。",
@@ -77,6 +78,7 @@ var imageFailureNoticeZh = map[string]string{
 	"The upstream did not return a usable image":                                                                                                                      "上游没有返回可用图片",
 	"The upstream did not return valid complete image results":                                                                                                        "上游未返回符合要求的完整图片结果",
 	"The upstream image container is invalid or contains excessive trailing data":                                                                                     "上游返回的图片容器校验失败：结构无效或尾部附加数据过多",
+	"The upstream image result requires a public HTTP or HTTPS link":                                                                                                  "上游图片成品需要公网 HTTP 或 HTTPS 链接",
 	"The upstream image URL does not meet secure HTTPS requirements":                                                                                                  "上游返回的图片地址不符合安全 HTTPS 要求",
 	"The upstream only supports a specific YouTube video URL format":                                                                                                  "上游只支持指定格式的 YouTube 视频链接",
 	"The upstream rejected the request under its content rules":                                                                                                       "上游因内容规则拒绝了本次请求",
@@ -295,6 +297,10 @@ func ImageTaskFailureNotice(task model.AsyncImageTask) (notice ImageFailureNotic
 		case "image reference requires an HTTPS URL without credentials":
 			notice.Summary = "The upstream image URL does not meet secure HTTPS requirements"
 			specificAdvice = "Ask the service provider to return a secure HTTPS image URL without embedded credentials. Keep URL safety checks enabled and do not repeat generation."
+			specificOutputCause = true
+		case "anonymous image result requires a public HTTP(S) URL without credentials", "image result address is not public", "image reference resolved to a non-public address", "image reference connected to an unexpected address":
+			notice.Summary = "The upstream image result requires a public HTTP or HTTPS link"
+			specificAdvice = "Ask the service provider for a public image link without embedded credentials."
 			specificOutputCause = true
 		default:
 			if imageOutputCountNoticePattern.MatchString(message) {

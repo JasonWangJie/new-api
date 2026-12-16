@@ -637,6 +637,28 @@ test('shows the upscale type and dimensions and filters by the upscale operation
 })
 
 test.each([
+  { admin: false, label: 'PNG layers', mode: 'layers' },
+  { admin: true, label: 'SVG layers', mode: 'svg_layers' },
+])(
+  'applies the $label media filter (admin=$admin)',
+  async ({ admin, label, mode }) => {
+    const user = userEvent.setup()
+    mount(<ImageTaskCenter admin={admin} />)
+
+    await user.click(screen.getByRole('button', { name: 'More filters' }))
+    await user.click(screen.getByRole('combobox', { name: 'Media type' }))
+    await user.click(screen.getByRole('option', { name: label }))
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }))
+
+    await waitFor(() => {
+      const request = vi.mocked(getImageTasks).mock.calls.at(-1)
+      expect(request?.[0]).toBe(admin)
+      expect(request?.[1].get('media_type')).toBe(mode)
+    })
+  }
+)
+
+test.each([
   {
     admin: false,
     mobile: false,

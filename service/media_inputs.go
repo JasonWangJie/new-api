@@ -400,7 +400,7 @@ func mediaInputClient(cfg MediaRuntimeConfig, imageCfg ImageRuntimeConfig, resol
 	// The request context owns each attempt's timeout. A shorter transport
 	// header timeout would otherwise cut every later image attempt short.
 	imageCfg.DownloadTimeout = cfg.DownloadTimeout
-	client := imageReferenceClient(imageCfg, resolver, dial)
+	client := imageReferenceClient(imageCfg, resolver, dial, ValidateImageReferenceURL)
 	client.CheckRedirect = func(redirect *http.Request, previous []*http.Request) error {
 		if len(previous) > imageCfg.DownloadRedirects {
 			return errors.New("reference media redirect limit exceeded")

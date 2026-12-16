@@ -128,6 +128,7 @@ type AsyncImageTask struct {
 	Dialect               string `json:"dialect" gorm:"size:16"`
 	Platform              string `json:"platform" gorm:"size:16"`
 	RequestType           string `json:"request_type" gorm:"size:32"`
+	OutputMode            string `json:"-" gorm:"size:16"`
 	Model                 string `json:"model" gorm:"size:255"`
 	SourcePath            string `json:"source_path" gorm:"size:255"`
 	Status                string `json:"status" gorm:"size:32;index:idx_image_status_due,priority:1"`

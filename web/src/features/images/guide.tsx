@@ -144,6 +144,11 @@ export function AsyncImageGuide() {
                   'Image result links may use an external image host. Follow each returned URL without assuming the gateway hostname.'
                 )}
               </p>
+              <p className='text-muted-foreground mt-3 text-sm'>
+                {t(
+                  'The gateway can download async image results from public HTTP or HTTPS links without embedded credentials. Each redirect must also point to a public address.'
+                )}
+              </p>
               <p>
                 {t(
                   'Storage channel changes preserve existing image locations. Scheduled cleanup and new manual previews with a storage channel and image age may delete completed results before task or result retention ends. Existing manual previews keep their original rules. Active tasks, library images and published images remain protected.'
