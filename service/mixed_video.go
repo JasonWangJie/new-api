@@ -296,13 +296,13 @@ func MixedVideoPublicFacts(body map[string]any, operation string, files []map[st
 			if raw, supplied := source[key]; supplied {
 				seconds, ok := videoNumber(raw)
 				if !ok || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds != math.Trunc(seconds) || seconds < 1 || seconds > relaycommon.MaxTaskDurationSeconds {
-					return nil, errors.New("mixed video duration must be a bounded positive whole number")
+					return nil, rejectVideoParameter(key, raw, fmt.Sprintf("integer from 1 to %d", relaycommon.MaxTaskDurationSeconds), "mixed video duration must be a bounded positive whole number")
 				}
 				if index == 0 && key == "duration" && mixedVideoDurationUnitControl(body) {
 					continue
 				}
 				if previous, present := facts["seconds"]; present && previous != seconds {
-					return nil, errors.New("conflicting mixed video durations")
+					return nil, rejectVideoParameter(key, raw, previous, "conflicting mixed video durations")
 				}
 				facts["seconds"] = seconds
 			}
@@ -327,10 +327,10 @@ func MixedVideoPublicFacts(body map[string]any, operation string, files []map[st
 					}
 				}
 				if !ok || resolution == "" {
-					return nil, errors.New("mixed video output resolution is invalid")
+					return nil, rejectVideoParameter(key, raw, nil, "mixed video output resolution is invalid")
 				}
 				if previous, present := facts["resolution"]; present && previous != resolution {
-					return nil, errors.New("conflicting mixed video resolutions")
+					return nil, rejectVideoParameter(key, raw, previous, "conflicting mixed video resolutions")
 				}
 				facts["resolution"] = resolution
 			}
@@ -593,10 +593,10 @@ func mixedVideoAspectRatio(body, metadata map[string]any, profiles ...jsplugin.V
 			}
 			text, valid := value.(string)
 			if !valid || text == "" || text != strings.TrimSpace(text) {
-				return "", false, errors.New("mixed video aspect ratio must be a non-empty string")
+				return "", false, rejectVideoParameter(name, value, "non-empty string", "mixed video aspect ratio must be a non-empty string")
 			}
 			if supplied && ratio != text {
-				return "", false, errors.New("conflicting mixed video aspect ratios")
+				return "", false, rejectVideoParameter(name, text, videoAdmissionLogValue(ratio), "conflicting mixed video aspect ratios")
 			}
 			ratio, supplied = text, true
 		}
@@ -606,7 +606,7 @@ func mixedVideoAspectRatio(body, metadata map[string]any, profiles ...jsplugin.V
 		size, _ := source["size"].(string)
 		if explicit := mixedVideoSizeAspectRatio(size); explicit != "" {
 			if supplied && ratio != explicit || pixelRatio != "" && pixelRatio != explicit {
-				return "", false, errors.New("conflicting mixed video size aspect ratios")
+				return "", false, rejectVideoParameter("size", size, nil, "conflicting mixed video size aspect ratios")
 			}
 			ratio, supplied = explicit, true
 			continue
@@ -634,7 +634,7 @@ func mixedVideoAspectRatio(body, metadata map[string]any, profiles ...jsplugin.V
 			inferred = exact
 		}
 		if pixelRatio != "" && pixelRatio != inferred || supplied && ratio != inferred {
-			return "", false, errors.New("conflicting mixed video size aspect ratios")
+			return "", false, rejectVideoParameter("size", size, nil, "conflicting mixed video size aspect ratios")
 		}
 		pixelRatio = inferred
 	}
@@ -922,7 +922,8 @@ func NormalizeMixedVideoDefaults(raw []byte, contentType, operation string, prof
 		return nil, "", nil, err
 	}
 	var normalized map[string]any
-	for _, profile := range profiles {
+	rejection := mixedVideoCapabilityRejection{Profiles: len(profiles)}
+	for profileIndex, profile := range profiles {
 		for _, mode := range profile.Modes {
 			if operation == "edit" && mode.Name != "edit_video" || operation == "extend" && mode.Name != "extend_video" || (operation == "create" || operation == "") && (mode.Name == "edit_video" || mode.Name == "extend_video") {
 				continue
@@ -960,6 +961,7 @@ func NormalizeMixedVideoDefaults(raw []byte, contentType, operation string, prof
 				body["extension_direction"] = mode.DefaultExtensionDirection
 			}
 			if err := ValidateVideoProfileRequest(profile, mode.Name, mixedVideoValidationBody(mode, body, nil, view.Files), view.Files); err != nil {
+				rejection.record(profileIndex+1, mode.Name, err)
 				continue
 			}
 			normalized = body
@@ -970,7 +972,7 @@ func NormalizeMixedVideoDefaults(raw []byte, contentType, operation string, prof
 		}
 	}
 	if normalized == nil {
-		return nil, "", nil, errors.New("video request has no compatible public capability variant")
+		return nil, "", nil, &rejection
 	}
 	mediaType, params, _ := mime.ParseMediaType(contentType)
 	if mediaType == "application/json" {

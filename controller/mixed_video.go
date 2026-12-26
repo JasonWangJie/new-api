@@ -107,7 +107,9 @@ func PinAsyncVideoEndpoint() gin.HandlerFunc {
 				return
 			}
 			if requiresResolution {
-				AsyncImagePublicError(c, 400, "invalid_request", "An explicit video resolution is required for model mapping")
+				err := errors.New("An explicit video resolution is required for model mapping")
+				service.LogMixedVideoAdmissionRejection(c.Request.Context(), publicModel, operation, groups, body, err)
+				AsyncImagePublicError(c, 400, "invalid_request", err.Error())
 				c.Abort()
 				return
 			}
@@ -120,8 +122,10 @@ func PinAsyncVideoEndpoint() gin.HandlerFunc {
 			c.Set("conditional_video_rules_config", config)
 			routingConfig = config
 		}
+		originalBody := body
 		raw, contentType, body, err := service.NormalizeVideoRoutingAdmissionDefaults(routingConfig, publicModel, groups, raw, c.GetHeader("Content-Type"), operation, profilesByGroup, "", service.VideoRoutingAdmissionInputs{SourcesByGroup: routingSources})
 		if err != nil {
+			service.LogMixedVideoAdmissionRejection(c.Request.Context(), publicModel, operation, groups, originalBody, err)
 			AsyncImagePublicError(c, 400, "invalid_request", err.Error())
 			c.Abort()
 			return
@@ -139,6 +143,7 @@ func PinAsyncVideoEndpoint() gin.HandlerFunc {
 		c.Set("async_video_original_files", view.Files)
 		facts, err := service.MixedVideoPublicFacts(body, operation, view.Files, profiles...)
 		if err != nil {
+			service.LogMixedVideoAdmissionRejection(c.Request.Context(), publicModel, operation, groups, originalBody, err)
 			AsyncImagePublicError(c, 400, "invalid_request", err.Error())
 			c.Abort()
 			return

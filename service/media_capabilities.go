@@ -523,12 +523,12 @@ func ValidateVideoModelOverrides(provider, modelName string, overrides VideoMode
 func ValidateVideoProfileRequest(profile jsplugin.VideoProfile, action string, request any, files []map[string]any) error {
 	modeIndex := slices.IndexFunc(profile.Modes, func(mode jsplugin.VideoModeProfile) bool { return mode.Name == action })
 	if modeIndex < 0 {
-		return fmt.Errorf("video mode %q is not enabled", action)
+		return rejectVideoParameter("mode", action, nil, "video mode %q is not enabled", action)
 	}
 	mode := profile.Modes[modeIndex]
 	body, ok := request.(map[string]any)
 	if !ok {
-		return fmt.Errorf("video request is unavailable")
+		return rejectVideoParameter("request", request, "object", "video request is unavailable")
 	}
 	metadata, _ := body["metadata"].(map[string]any)
 	hasField := func(names ...string) bool {
@@ -545,14 +545,14 @@ func ValidateVideoProfileRequest(profile jsplugin.VideoProfile, action string, r
 	if action == "edit_video" || action == "extend_video" {
 		prompt, _ := body["prompt"].(string)
 		if strings.TrimSpace(prompt) == "" {
-			return fmt.Errorf("video prompt is required")
+			return rejectVideoParameter("prompt", nil, "non-empty string", "video prompt is required")
 		}
 		if hasField("source_task_id") {
-			return fmt.Errorf("video source_task_id is not supported")
+			return rejectVideoParameter("source_task_id", "present", nil, "video source_task_id is not supported")
 		}
 	}
 	if action == "extend_video" && hasField("duration") && hasField("seconds") {
-		return fmt.Errorf("video duration and seconds cannot both be provided")
+		return rejectVideoParameter("duration/seconds", nil, nil, "video duration and seconds cannot both be provided")
 	}
 	durationValue := firstVideoValue(body, metadata, "duration", "seconds")
 	resolution := videoStringValue(body, metadata, "resolution")
@@ -570,31 +570,31 @@ func ValidateVideoProfileRequest(profile jsplugin.VideoProfile, action string, r
 	durationProfile := mode.DurationForResolution(resolution)
 	if durationProfile == nil {
 		if hasField("duration", "seconds") {
-			return fmt.Errorf("video duration is fixed by the provider or source")
+			return rejectVideoParameter("duration/seconds", durationValue, nil, "video duration is fixed by the provider or source")
 		}
 	} else {
 		duration := durationProfile.Default
 		if durationValue != nil {
 			number, valid := videoNumber(durationValue)
 			if !valid || number != math.Trunc(number) {
-				return fmt.Errorf("video duration must be an integer")
+				return rejectVideoParameter("duration/seconds", durationValue, "integer", "video duration must be an integer")
 			}
 			if number < 1 || number > relaycommon.MaxTaskDurationSeconds {
-				return fmt.Errorf("video duration is outside the enabled capability")
+				return rejectVideoParameter("duration/seconds", durationValue, durationProfile, "video duration is outside the enabled capability")
 			}
 			duration = int(number)
 		}
 		if !videoDurationAllowed(*durationProfile, duration) {
-			return fmt.Errorf("video duration is outside the enabled capability")
+			return rejectVideoParameter("duration/seconds", duration, durationProfile, "video duration is outside the enabled capability")
 		}
 	}
 	if len(mode.Resolutions) == 0 {
 		if hasField("resolution", "size") {
-			return fmt.Errorf("video resolution is fixed by the provider or source")
+			return rejectVideoParameter("resolution/size", firstVideoValue(body, metadata, "resolution", "size"), nil, "video resolution is fixed by the provider or source")
 		}
 	} else {
 		if !slices.Contains(mode.Resolutions, resolution) {
-			return fmt.Errorf("video resolution %q is not enabled", resolution)
+			return rejectVideoParameter("resolution", resolution, mode.Resolutions, "video resolution %q is not enabled", resolution)
 		}
 	}
 	if len(mode.AspectRatios) > 0 {
@@ -606,10 +606,10 @@ func ValidateVideoProfileRequest(profile jsplugin.VideoProfile, action string, r
 			aspectRatio = mode.DefaultAspectRatio
 		}
 		if !slices.Contains(mode.AspectRatios, aspectRatio) {
-			return fmt.Errorf("video aspect ratio %q is not enabled", aspectRatio)
+			return rejectVideoParameter("aspect_ratio", aspectRatio, mode.AspectRatios, "video aspect ratio %q is not enabled", aspectRatio)
 		}
 	} else if hasField("aspect_ratio", "ratio") {
-		return fmt.Errorf("video aspect ratio is fixed by the provider or source")
+		return rejectVideoParameter("aspect_ratio", firstVideoValue(body, metadata, "aspect_ratio", "ratio"), nil, "video aspect ratio is fixed by the provider or source")
 	}
 	if action == "extend_video" {
 		direction := videoStringValue(body, metadata, "extension_direction")
@@ -617,22 +617,22 @@ func ValidateVideoProfileRequest(profile jsplugin.VideoProfile, action string, r
 			direction = mode.DefaultExtensionDirection
 		}
 		if !slices.Contains(mode.ExtensionDirections, direction) {
-			return fmt.Errorf("video extension direction %q is not enabled", direction)
+			return rejectVideoParameter("extension_direction", direction, mode.ExtensionDirections, "video extension direction %q is not enabled", direction)
 		}
 	} else if hasField("extension_direction") {
-		return fmt.Errorf("video extension direction is only valid for extension requests")
+		return rejectVideoParameter("extension_direction", firstVideoValue(body, metadata, "extension_direction"), nil, "video extension direction is only valid for extension requests")
 	}
 	referenceInputs := make(map[string][]any)
 	if references, exists := body["references"]; exists {
 		items, valid := references.([]any)
 		if !valid {
-			return fmt.Errorf("video references must be an array")
+			return rejectVideoParameter("references", references, "array", "video references must be an array")
 		}
 		primaryVideoAssigned := videoValueCount(body["video"]) > 0
 		for _, raw := range items {
 			reference, valid := raw.(map[string]any)
 			if !valid {
-				return fmt.Errorf("video reference is invalid")
+				return rejectVideoParameter("references[]", raw, "object", "video reference is invalid")
 			}
 			kind, _ := reference["type"].(string)
 			role, _ := reference["role"].(string)
@@ -648,7 +648,7 @@ func ValidateVideoProfileRequest(profile jsplugin.VideoProfile, action string, r
 					name, primaryVideoAssigned = "video", true
 				}
 			default:
-				return fmt.Errorf("video reference type or role is invalid")
+				return rejectVideoParameter("references[].type/role", [2]string{kind, role}, nil, "video reference type or role is invalid")
 			}
 			referenceInputs[name] = append(referenceInputs[name], reference["source"])
 		}
@@ -670,28 +670,28 @@ func ValidateVideoProfileRequest(profile jsplugin.VideoProfile, action string, r
 			counts[input.Name] = count
 		}
 		if input.Required && count == 0 {
-			return fmt.Errorf("video input %q is required", input.Name)
+			return rejectVideoParameter(input.Name, count, nil, "video input %q is required", input.Name)
 		}
 		if count > input.MaxItems {
-			return fmt.Errorf("video input %q exceeds the enabled limit", input.Name)
+			return rejectVideoParameter(input.Name, count, input.MaxItems, "video input %q exceeds the enabled limit", input.Name)
 		}
 		for _, source := range sources {
 			if !slices.Contains(input.Sources, source) {
-				return fmt.Errorf("video input %q does not allow source %q", input.Name, source)
+				return rejectVideoParameter(input.Name, source, input.Sources, "video input %q does not allow source %q", input.Name, source)
 			}
 		}
 	}
 	for name, count := range counts {
 		if count > 0 {
 			if _, declared := declaredInputs[name]; !declared {
-				return fmt.Errorf("video input %q is not enabled", name)
+				return rejectVideoParameter(name, count, 0, "video input %q is not enabled", name)
 			}
 		}
 	}
 	for field, supported := range map[string]bool{"generate_audio": mode.Options.GenerateAudio, "watermark": mode.Options.Watermark, "return_last_frame": mode.Options.ReturnLastFrame} {
 		value := firstVideoValue(body, metadata, field)
 		if enabled, exists := value.(bool); exists && enabled && !supported {
-			return fmt.Errorf("video option %q is not enabled", field)
+			return rejectVideoParameter(field, enabled, false, "video option %q is not enabled", field)
 		}
 	}
 	return nil

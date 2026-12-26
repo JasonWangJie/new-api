@@ -1009,13 +1009,10 @@ func TestMixedVideoResolutionMappingDispatch(t *testing.T) {
 	prices.MixedVideoBillingExpr = map[string]string{publicModel: price}
 	t.Cleanup(func() { prices.MixedVideoBillingExpr = previousPrices })
 	engine := gin.New()
+	engine.Use(middleware.RequestId())
 	engine.POST("/v1/videos/generations_async", middleware.TokenAuth(), PrepareAsyncVideo, PinAsyncVideoEndpoint(), FilterAsyncVideoProvider, middleware.PrepareTaskPluginEndpoint(), RouteAsyncVideo, middleware.Distribute(), AcceptAsyncVideo)
-	accept := func(t *testing.T, resolution string, status int) model.AsyncMediaJob {
+	send := func(t *testing.T, body gin.H) *httptest.ResponseRecorder {
 		t.Helper()
-		body := gin.H{"model": publicModel, "prompt": "{{Mixed 1}} and {Mixed 2}", "seconds": 5, "aspect_ratio": "16:9"}
-		if resolution != "" {
-			body["resolution"] = resolution
-		}
 		encoded, err := common.Marshal(body)
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/v1/videos/generations_async", bytes.NewReader(encoded))
@@ -1023,6 +1020,15 @@ func TestMixedVideoResolutionMappingDispatch(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer sk-"+token.Key)
 		res := httptest.NewRecorder()
 		engine.ServeHTTP(res, req)
+		return res
+	}
+	accept := func(t *testing.T, resolution string, status int) model.AsyncMediaJob {
+		t.Helper()
+		body := gin.H{"model": publicModel, "prompt": "{{Mixed 1}} and {Mixed 2}", "seconds": 5, "aspect_ratio": "16:9"}
+		if resolution != "" {
+			body["resolution"] = resolution
+		}
+		res := send(t, body)
 		require.Equal(t, status, res.Code, res.Body.String())
 		if status != http.StatusAccepted {
 			return model.AsyncMediaJob{}
@@ -1044,7 +1050,45 @@ func TestMixedVideoResolutionMappingDispatch(t *testing.T) {
 		return job
 	}
 	accept(t, "", http.StatusBadRequest)
-	accept(t, "1080p", http.StatusBadRequest)
+	t.Run("rejection logs request and capability values", func(t *testing.T) {
+		var output bytes.Buffer
+		common.LogWriterMu.Lock()
+		previousWriter := gin.DefaultErrorWriter
+		gin.DefaultErrorWriter = &output
+		common.LogWriterMu.Unlock()
+		t.Cleanup(func() {
+			common.LogWriterMu.Lock()
+			gin.DefaultErrorWriter = previousWriter
+			common.LogWriterMu.Unlock()
+		})
+		for _, tc := range []struct {
+			body   gin.H
+			detail []string
+		}{
+			{gin.H{"metadata": gin.H{"resolution": "1080p"}}, []string{`"metadata.resolution":"1080p"`, `"field":"resolution","value":"1080p","allowed":["480p"]`, `video resolution \"1080p\" is not enabled`}},
+			{gin.H{"resolution": "480p", "seconds": 31}, []string{`"seconds":31`, `"field":"duration/seconds","value":31`, `"max":15`, `video duration is outside the enabled capability`}},
+			{gin.H{"resolution": "480p", "reference_videos": []string{"https://example.com/signed-secret.mp4"}}, []string{`"field":"reference_videos","value":1,"allowed":0`, `video input`}},
+			{gin.H{"resolution": "480p", "aspect_ratio": "private-value-in-wrong-field"}, []string{`"aspect_ratio":"[redacted]"`, `"field":"aspect_ratio","value":"[redacted]","allowed":["16:9"]`, `video aspect ratio`}},
+		} {
+			output.Reset()
+			tc.body["model"] = publicModel
+			tc.body["prompt"] = "private-test-prompt"
+			res := send(t, tc.body)
+			require.Equal(t, http.StatusBadRequest, res.Code, res.Body.String())
+			assert.JSONEq(t, `{"error":{"code":"invalid_request","type":"invalid_request_error","message":"video request has no compatible public capability variant"}}`, res.Body.String())
+			requestID := res.Header().Get(common.RequestIdKey)
+			require.NotEmpty(t, requestID)
+			log := output.String()
+			assert.Contains(t, log, requestID)
+			assert.Contains(t, log, `video_admission_rejected status=400 model="minimax-h3-sec"`)
+			for _, detail := range tc.detail {
+				assert.Contains(t, log, detail)
+			}
+			for _, secret := range []string{"private-test-prompt", "signed-secret.mp4", "private-value-in-wrong-field", token.Key} {
+				assert.NotContains(t, log, secret)
+			}
+		}
+	})
 	for _, tc := range []struct {
 		name, resolution, upstreamModel, upstreamResolution string
 		quota                                               int
