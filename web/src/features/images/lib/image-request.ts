@@ -36,6 +36,32 @@ export const IMAGE_RATIOS = [
   '2:1',
   '1:2',
 ]
+export const SEEDREAM_55_4K_SIZES: Readonly<Record<string, string>> = {
+  '1:1': '2880x2880',
+  '2:3': '2351x3527',
+  '3:2': '3527x2351',
+  '4:3': '3325x2494',
+  '3:4': '2494x3325',
+  '16:9': '3840x2160',
+  '9:16': '2160x3840',
+  '21:9': '4399x1885',
+}
+
+function usesSeedream4KPixels(model?: ImageModel, resolution?: string) {
+  return (
+    model?.id.toLowerCase() === 'seedream-5.5' &&
+    resolution === '4K' &&
+    model.provider !== 'tabtab' &&
+    model.provider !== 'huahuo-image' &&
+    model.protocol !== 'gemini_native' &&
+    model.platform !== 'gemini' &&
+    !(
+      model.provider === 'newapi' &&
+      model.supported_parameters?.includes('output_resolution')
+    )
+  )
+}
+
 export const OPENAI_SIZES: Record<string, string[]> = {
   '1:1': ['1024x1024', '2048x2048', '4096x4096'],
   '3:2': ['1536x1024', '2048x1152', '4096x2304'],
@@ -70,7 +96,8 @@ export type ImageRequestOptions = {
 // endpoint still accepts the provider's wider model-specific API contract.
 export function imageDimensionOptions(
   model?: ImageModel,
-  editing = false
+  editing = false,
+  resolution?: string
 ): {
   resolutions?: string[]
   ratios?: string[]
@@ -93,7 +120,12 @@ export function imageDimensionOptions(
     !parameters.includes('size') &&
     !parameters.includes('resolution')
   if (model?.provider !== 'tabtab' && !fixedMixed) {
-    return { resolutions, ratios: IMAGE_RATIOS }
+    return {
+      resolutions,
+      ratios: usesSeedream4KPixels(model, resolution)
+        ? Object.keys(SEEDREAM_55_4K_SIZES)
+        : IMAGE_RATIOS,
+    }
   }
   const declared = parameters ?? []
   return {
@@ -118,22 +150,29 @@ export function imageRequestDimensions(
   resolution: string,
   ratio: string
 ): { size: string; approximate: boolean } | undefined {
+  const seedream4K = usesSeedream4KPixels(model, resolution)
   if (
-    (model.provider === 'tabtab' &&
+    !seedream4K &&
+    ((model.provider === 'tabtab' &&
       !model.supported_parameters?.includes('width')) ||
-    model.protocol === 'gemini_native' ||
-    (!model.provider && model.platform === 'gemini') ||
-    (model.mode === 'async' &&
-      (!model.provider ||
-        (model.provider === 'newapi' &&
-          model.supported_parameters?.includes('output_resolution'))))
+      model.protocol === 'gemini_native' ||
+      (!model.provider && model.platform === 'gemini') ||
+      (model.mode === 'async' &&
+        (!model.provider ||
+          (model.provider === 'newapi' &&
+            model.supported_parameters?.includes('output_resolution')))))
   ) {
     return undefined
   }
-  const size =
-    ratio === 'auto'
-      ? 'auto'
-      : OPENAI_SIZES[ratio]?.[['1K', '2K', '4K'].indexOf(resolution)]
+  let size: string | undefined
+  if (seedream4K) {
+    size = SEEDREAM_55_4K_SIZES[ratio]
+  } else {
+    size =
+      ratio === 'auto'
+        ? 'auto'
+        : OPENAI_SIZES[ratio]?.[['1K', '2K', '4K'].indexOf(resolution)]
+  }
   if (!size) return undefined
   const [width, height] = size.split('x').map(Number)
   const [ratioWidth, ratioHeight] = ratio.split(':').map(Number)
@@ -174,7 +213,11 @@ export function buildImageRequest(options: ImageRequestOptions): {
     background,
   } = options
   const references = parts.filter((part) => part.type === 'image_url')
-  const dimensions = imageDimensionOptions(model, references.length > 0)
+  const dimensions = imageDimensionOptions(
+    model,
+    references.length > 0,
+    resolution
+  )
   const editResolutions =
     references.length > 0 ? model.image_edit_resolutions : undefined
   const configuredResolutions = editResolutions ?? model.capability.resolutions
@@ -197,6 +240,12 @@ export function buildImageRequest(options: ImageRequestOptions): {
     !IMAGE_RATIOS.includes(ratio)
   ) {
     throw new Error('Invalid image request')
+  }
+  if (
+    usesSeedream4KPixels(model, resolution) &&
+    !dimensions.ratios?.includes(ratio)
+  ) {
+    throw new Error('Unsupported image dimensions')
   }
   if (
     model.provider === 'tabtab' ||

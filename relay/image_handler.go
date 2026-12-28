@@ -101,6 +101,13 @@ func ExecuteImageRequest(c *gin.Context, info *relaycommon.RelayInfo, reserve bo
 			if err != nil {
 				return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 			}
+			if strings.EqualFold(info.OriginModelName, service.Seedream55ImageModel) && request.Size != "" &&
+				gjson.GetBytes(jsonData, "size").String() == "" {
+				jsonData, err = sjson.SetBytes(jsonData, "size", request.Size)
+				if err != nil {
+					return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+				}
+			}
 			mapped := c.GetString(asyncImageResolutionModelContextKey)
 			if info.ChannelType == constant.ChannelTypeVolcEngine || info.ImageMixedBilling {
 				mapped = info.UpstreamModelName

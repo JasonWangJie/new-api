@@ -157,7 +157,7 @@ function WorkbenchSession({
     { id: 'reference-urls', type: 'image_urls', value: '' },
   ])
   const [resolutionChoice, setResolution] = useState('1K')
-  const [ratio, setRatio] = useState('1:1')
+  const [ratioChoice, setRatio] = useState('1:1')
   const [quality, setQuality] = useState('')
   const [format, setFormat] = useState('')
   const [background, setBackground] = useState('')
@@ -213,6 +213,15 @@ function WorkbenchSession({
   const resolution = dimensionOptions.resolutions?.includes(resolutionChoice)
     ? resolutionChoice
     : (dimensionOptions.resolutions?.[0] ?? 'AUTO')
+  const ratioOptions = imageDimensionOptions(
+    model,
+    editingImage,
+    resolution
+  ).ratios
+  const ratio =
+    !ratioOptions || ratioOptions.includes(ratioChoice)
+      ? ratioChoice
+      : (ratioOptions[0] ?? 'auto')
   const singleOutput =
     model?.mode === 'async' && isExtendedImageResolution(resolution)
   const task = useQuery({
@@ -755,11 +764,11 @@ function WorkbenchSession({
                       }
                     />
                   )}
-                  {dimensionOptions.ratios && (
+                  {ratioOptions && (
                     <ImageSelect
                       label={t('Aspect Ratio')}
                       value={ratio}
-                      options={options(dimensionOptions.ratios)}
+                      options={options(ratioOptions)}
                       onChange={setRatio}
                       disabled={busy || activeTask}
                     />

@@ -298,6 +298,7 @@ export interface InteractiveChannelTestModel {
   image_endpoint_types?: string[]
   image_resolutions?: string[]
   image_edit_resolutions?: string[]
+  image_supports_size?: boolean
 }
 
 export interface InteractiveChannelTestRequest {
@@ -306,6 +307,7 @@ export interface InteractiveChannelTestRequest {
   prompt: string
   endpoint_type: string
   image_urls?: string[]
+  size?: string
   resolution?: string
   aspect_ratio?: string
 }

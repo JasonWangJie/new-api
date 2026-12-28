@@ -47,6 +47,7 @@ type channelTestInput struct {
 	Mode         string                `json:"mode"`
 	Prompt       string                `json:"prompt"`
 	ImageURLs    []string              `json:"image_urls,omitempty"`
+	Size         string                `json:"size,omitempty"`
 	Resolution   string                `json:"resolution,omitempty"`
 	AspectRatio  string                `json:"aspect_ratio,omitempty"`
 	EndpointType constant.EndpointType `json:"endpoint_type"`
@@ -64,6 +65,7 @@ type channelTestModelOptions struct {
 	ImageEndpointTypes   []constant.EndpointType `json:"image_endpoint_types,omitempty"`
 	ImageResolutions     []string                `json:"image_resolutions,omitzero"`
 	ImageEditResolutions []string                `json:"image_edit_resolutions,omitzero"`
+	ImageSupportsSize    bool                    `json:"image_supports_size,omitempty"`
 }
 
 type channelTestOutput struct {
@@ -136,6 +138,7 @@ func interactiveChannelTestOptions(channel *model.Channel, modelName string) cha
 				options.ImageEndpointTypes = append(options.ImageEndpointTypes, endpoint)
 			}
 		}
+		options.ImageSupportsSize = options.ImageSupportsSize || mappedOptions.ImageSupportsSize
 	}
 	if len(options.ImageEndpointTypes) > 0 && options.DefaultMode == "" {
 		options.DefaultMode = channelTestModeImage
@@ -182,6 +185,7 @@ func interactiveChannelTestOptionsForModel(channel *model.Channel, modelName, ma
 	if supportsImage {
 		capability = imageProvider.ImageCapability(mappedModel)
 	}
+	options.ImageSupportsSize = capability.OpenAICompatibleRequest && strings.EqualFold(modelName, service.Seedream55ImageModel)
 	modelLower := strings.ToLower(mappedModel)
 	explicitImage := slices.Contains(endpoints, constant.EndpointTypeImageGeneration)
 	if channelSettings.UpstreamAsync.HasMatch(dto.UpstreamAsyncMediaImage, mappedModel, dto.UpstreamAsyncOperationGenerate) {
@@ -290,9 +294,10 @@ func RunInteractiveChannelTest(c *gin.Context) {
 		return
 	}
 	if input.Mode == channelTestModeImage {
+		input.Size = strings.TrimSpace(input.Size)
 		input.Resolution = strings.ToUpper(strings.TrimSpace(input.Resolution))
 		input.AspectRatio = strings.ToLower(strings.TrimSpace(input.AspectRatio))
-		if input.AspectRatio == "" {
+		if input.AspectRatio == "" && !(input.Resolution == "4K" && strings.EqualFold(input.Model, service.Seedream55ImageModel)) {
 			input.AspectRatio = "16:9"
 		}
 		if input.Resolution != "" && dto.ImageResolutionTierK(input.Resolution) == 0 {
@@ -352,9 +357,12 @@ func RunInteractiveChannelTest(c *gin.Context) {
 			operation, resolutions = "image_to_image", options.ImageEditResolutions
 		}
 		if input.Resolution == "" {
-			input.Resolution = "1K"
-			if len(resolutions) > 0 {
-				input.Resolution = resolutions[0]
+			input.Resolution = service.AsyncImageRoutingResolution(service.AsyncImageRequest{Size: input.Size})
+			if input.Resolution == "" {
+				input.Resolution = "1K"
+				if len(resolutions) > 0 {
+					input.Resolution = resolutions[0]
+				}
 			}
 		}
 		mapped, available, err := service.ImageChannelForResolution(*channel, input.Model, input.Resolution)
@@ -373,6 +381,20 @@ func RunInteractiveChannelTest(c *gin.Context) {
 			return
 		}
 		options = interactiveChannelTestOptionsForModel(channel, input.Model, mappedModel)
+		if input.Size != "" && !options.ImageSupportsSize {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "The selected channel model does not support a custom image size"})
+			return
+		}
+		if options.ImageSupportsSize && input.Resolution == "4K" && input.Size == "" {
+			input.Size, err = service.MapImageModelDimensions(input.Model, input.Resolution, input.AspectRatio)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+				return
+			}
+			if input.AspectRatio == "" {
+				input.AspectRatio = "1:1"
+			}
+		}
 		timeout = 180 * time.Second
 		if dto.IsExtendedImageResolution(input.Resolution) {
 			cfg, err := service.GetImageRuntimeConfig(c.Request.Context())
@@ -514,6 +536,10 @@ func applyInteractiveChannelTestPrompt(request dto.Request, input *channelTestIn
 }
 
 func applyInteractiveChannelImageDimensions(request *dto.ImageRequest, info *relaycommon.RelayInfo, input *channelTestInput) error {
+	if input.Size != "" {
+		request.Size = input.Size
+		return nil
+	}
 	size, err := service.MapOpenAIImageDimensions(input.Resolution, input.AspectRatio)
 	if err != nil {
 		return err

@@ -290,6 +290,7 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 		imageURLs                       []string
 		referencePath                   string
 		resolution, ratio, size         string
+		explicitSize                    string
 	}{
 		{
 			name: "chat", model: "unpriced-interactive-model", channelType: constant.ChannelTypeOpenAI,
@@ -374,7 +375,14 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			mode: channelTestModeImage, endpoint: constant.EndpointTypeImageGeneration, requestPath: "/api/v3/images/generations",
 			promptPath: "prompt", result: `{"data":[{"b64_json":"` + imageBase64 + `"}]}`,
 			imageURLs: references, referencePath: "image",
-			resolution: "4K", ratio: "3:4", size: "3072x4096",
+			resolution: "4K", ratio: "3:4", size: "2494x3325",
+		},
+		{
+			name: "Advanced Custom Seedream preserves a supplied size", model: "seedream-5.5", channelType: constant.ChannelTypeAdvancedCustom,
+			mode: channelTestModeImage, endpoint: constant.EndpointTypeImageGeneration, requestPath: "/api/v3/images/generations",
+			promptPath: "prompt", result: `{"data":[{"b64_json":"` + imageBase64 + `"}]}`,
+			imageURLs: references, referencePath: "image",
+			resolution: "4K", ratio: "3:4", size: "3840x2160", explicitSize: "3840x2160",
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -502,7 +510,7 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 			assert.Equal(t, string(scenario.endpoint), gjson.GetBytes(options.Body.Bytes(), "data.models.0."+scenario.mode+"_endpoint_types.0").String())
 
 			testRequest := channelTestInput{Model: scenario.model, Mode: scenario.mode, Prompt: prompt, ImageURLs: scenario.imageURLs,
-				Resolution: scenario.resolution, AspectRatio: scenario.ratio}
+				Resolution: scenario.resolution, AspectRatio: scenario.ratio, Size: scenario.explicitSize}
 			body, err := common.Marshal(testRequest)
 			require.NoError(t, err)
 			request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
@@ -870,6 +878,52 @@ func TestInteractiveChannelTestReturnsSelectedModelOutputWithoutSiteBilling(t *t
 	var persistedUser model.User
 	require.NoError(t, db.First(&persistedUser, user.Id).Error)
 	assert.EqualValues(t, user.Quota, persistedUser.Quota)
+}
+
+func TestSeedream55ImageAPIPixelDimensions(t *testing.T) {
+	for _, tc := range []struct {
+		name, dimensions, wantSize string
+	}{
+		{"default ratio", `"resolution":"4K"`, "2880x2880"},
+		{"square", `"resolution":"4K","aspect_ratio":"1:1"`, "2880x2880"},
+		{"2:3", `"resolution":"4K","aspect_ratio":"2:3"`, "2351x3527"},
+		{"3:2", `"resolution":"4K","aspect_ratio":"3:2"`, "3527x2351"},
+		{"4:3", `"resolution":"4K","aspect_ratio":"4:3"`, "3325x2494"},
+		{"3:4", `"resolution":"4K","aspect_ratio":"3:4"`, "2494x3325"},
+		{"16:9", `"resolution":"4K","aspect_ratio":"16:9"`, "3840x2160"},
+		{"9:16", `"resolution":"4K","aspect_ratio":"9:16"`, "2160x3840"},
+		{"21:9", `"resolution":"4K","aspect_ratio":"21:9"`, "4399x1885"},
+		{"explicit pixels take priority", `"resolution":"4K","aspect_ratio":"3:4","size":"1920x1080"`, "1920x1080"},
+		{"unsupported ratio without size", `"resolution":"4K","aspect_ratio":"5:4"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"model":"seedream-5.5","prompt":"draw",` + tc.dimensions + `}`)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			request, err := helper.GetAndValidateRequest(c, types.RelayFormatOpenAIImage)
+			if tc.wantSize == "" {
+				assert.ErrorContains(t, err, "invalid aspect_ratio")
+			} else {
+				require.NoError(t, err)
+				body, err := common.Marshal(request)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantSize, gjson.GetBytes(body, "size").String())
+			}
+			for _, path := range []string{"/v1/images/generations_oa", "/v1/images/generations_async"} {
+				parsed, err := service.ParseAsyncImageRequest(raw, "application/json", path, service.DefaultImageRuntimeConfig())
+				if tc.wantSize == "" {
+					assert.ErrorContains(t, err, "invalid aspect_ratio", path)
+					continue
+				}
+				require.NoError(t, err, path)
+				assert.Equal(t, tc.wantSize, parsed.Size, path)
+				assert.JSONEq(t, strconv.Quote(tc.wantSize), string(parsed.Native["size"]), path)
+				assert.NotContains(t, parsed.Native, "resolution", path)
+				assert.Equal(t, "4K", service.AsyncImageRoutingResolution(parsed), path)
+			}
+		})
+	}
 }
 
 func TestInteractiveChannelTestShowsAssistantTextAfterResponsesStreamReasoning(t *testing.T) {

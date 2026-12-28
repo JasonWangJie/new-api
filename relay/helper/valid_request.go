@@ -15,6 +15,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/samber/lo"
 
 	"github.com/gin-gonic/gin"
@@ -270,6 +271,32 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 
 		if imageRequest.N == nil || *imageRequest.N == 0 {
 			imageRequest.N = common.GetPointer(uint(1))
+		}
+	}
+
+	if imageRequest.Size == "" && strings.EqualFold(imageRequest.Model, service.Seedream55ImageModel) {
+		var resolution, ratio string
+		if c.Request.MultipartForm != nil {
+			resolution = c.Request.PostForm.Get("resolution")
+		} else if raw := imageRequest.Extra["resolution"]; len(raw) != 0 {
+			_ = common.Unmarshal(raw, &resolution)
+		}
+		if strings.EqualFold(strings.TrimSpace(resolution), "4K") {
+			if c.Request.MultipartForm != nil {
+				ratio = c.Request.PostForm.Get("aspect_ratio")
+			} else if raw := imageRequest.Extra["aspect_ratio"]; len(raw) != 0 {
+				if err := common.Unmarshal(raw, &ratio); err != nil {
+					return nil, errors.New("aspect_ratio must be a string")
+				}
+			}
+			size, err := service.MapImageModelDimensions(imageRequest.Model, "4K", ratio)
+			if err != nil {
+				return nil, err
+			}
+			imageRequest.Size = size
+			if c.Request.MultipartForm != nil {
+				c.Request.MultipartForm.Value["size"] = []string{size}
+			}
 		}
 	}
 

@@ -91,6 +91,34 @@ const imageModel = {
   image_endpoint_types: ['image-generation'],
 }
 
+it('sends an optional pixel size when the channel supports it', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        models: [
+          { ...imageModel, model: 'seedream-5.5', image_supports_size: true },
+        ],
+      },
+    },
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { model: 'seedream-5.5', mode: 'image' } },
+  })
+  renderTestPanel()
+  const size = await screen.findByRole('textbox', { name: 'Size' })
+  await user.click(screen.getByRole('combobox', { name: 'Resolution' }))
+  await user.click(screen.getByRole('option', { name: '4K' }))
+  await user.type(size, '3840x2160')
+  await user.click(screen.getByRole('button', { name: 'Start test' }))
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/test/42',
+    expect.objectContaining({ size: '3840x2160', resolution: '4K' }),
+    expect.anything()
+  )
+})
+
 it('opens interactive chat from the channel test dialog and keeps batch testing available', async () => {
   const user = userEvent.setup()
   const get = vi.spyOn(api, 'get').mockResolvedValue({

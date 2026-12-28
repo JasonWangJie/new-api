@@ -49,6 +49,30 @@ const options = {
   background: 'opaque',
 }
 describe('capability-driven image request contracts', () => {
+  it('submits the Seedream 5.5 4K pixel preset to an OpenAI-compatible provider', () => {
+    const request = buildImageRequest({
+      ...options,
+      model: { ...model, id: 'seedream-5.5', provider: 'newapi' },
+      resolution: '4K',
+      ratio: '21:9',
+    })
+    expect(JSON.parse(request.body)).toMatchObject({ size: '4399x1885' })
+  })
+
+  it('documents all eight Seedream 5.5 4K presets and the 16:9 request', () => {
+    const seedream = asyncImageGuide('https://gateway.example').find(
+      (section) => section.id === 'seedream-5-5'
+    )
+    expect(seedream?.parameters).toHaveLength(8)
+    expect(seedream?.parameters).toContainEqual(['16:9', '3840x2160'])
+    const example = seedream?.examples.find((item) => item.title === '4K')
+    expect(JSON.parse(example?.code ?? '{}')).toMatchObject({
+      model: 'seedream-5.5',
+      resolution: '4K',
+      aspect_ratio: '16:9',
+    })
+  })
+
   it('submits the configured 8K tier on an OpenAI-compatible async provider', () => {
     const request = buildImageRequest({
       ...options,
@@ -300,6 +324,10 @@ describe('capability-driven image request contracts', () => {
       if (body) {
         const request = JSON.parse(body) as Record<string, unknown>
         expect(request).not.toHaveProperty('provider')
+        if (request.model === 'gemini-nano-banana-3') {
+          expect(['layers', 'svg_layers']).toContain(request.output_mode)
+          continue
+        }
         expect(request.model).toMatch(/^YOUR_.*MODEL$/)
         bodies.push(request)
       }

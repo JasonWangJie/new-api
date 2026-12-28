@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { SEEDREAM_55_4K_SIZES } from './image-request'
+
 const ASYNC_IMAGE_UPSCALE_ENDPOINTS = [
   [
     'POST',
@@ -336,7 +338,11 @@ export function asyncImageGuide(
         t(
           'Optional background: opaque or transparent. Omit it for the upstream default (opaque). Transparent backgrounds support only 1:1, 3:4, 16:9, 4:3 and 9:16. Editing requires at least one reference image. If no channel can run the request, the gateway rejects it before creating a task.'
         ),
+        t(
+          'For OpenAI-compatible routes that accept pixel sizes, an explicit size sets the upstream dimensions. With resolution 4K and no size, the gateway uses the preset for aspect_ratio, defaulting to 1:1. An unsupported ratio returns an error. Actual output depends on the selected channel.'
+        ),
       ],
+      parameters: Object.entries(SEEDREAM_55_4K_SIZES),
       examples: [
         {
           title: t('Parameters'),
@@ -347,6 +353,20 @@ export function asyncImageGuide(
               resolution: '1K',
               aspect_ratio: '1:1',
               background: 'transparent',
+            },
+            null,
+            2
+          ),
+        },
+        {
+          title: '4K',
+          code: JSON.stringify(
+            {
+              model: 'seedream-5.5',
+              prompt: 'A lighthouse at dusk',
+              n: 1,
+              resolution: '4K',
+              aspect_ratio: '16:9',
             },
             null,
             2

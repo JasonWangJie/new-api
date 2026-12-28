@@ -129,6 +129,32 @@ func AsyncImageRequestHash(platform, dialect, path string, raw []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+const Seedream55ImageModel = "seedream-5.5"
+
+func MapImageModelDimensions(modelName, resolution, ratio string) (string, error) {
+	if !strings.EqualFold(modelName, Seedream55ImageModel) || !strings.EqualFold(resolution, "4K") {
+		return MapOpenAIImageDimensions(resolution, ratio)
+	}
+	ratio = strings.TrimSpace(ratio)
+	if ratio == "" {
+		ratio = "1:1"
+	}
+	size := map[string]string{
+		"1:1":  "2880x2880",
+		"2:3":  "2351x3527",
+		"3:2":  "3527x2351",
+		"4:3":  "3325x2494",
+		"3:4":  "2494x3325",
+		"16:9": "3840x2160",
+		"9:16": "2160x3840",
+		"21:9": "4399x1885",
+	}[ratio]
+	if size == "" {
+		return "", errors.New("unsupported_image_dimensions: invalid aspect_ratio for seedream-5.5 4K")
+	}
+	return size, nil
+}
+
 func MapOpenAIImageDimensions(resolution, ratio string) (string, error) {
 	resolution = strings.ToUpper(strings.TrimSpace(resolution))
 	ratio = strings.TrimSpace(ratio)
@@ -259,7 +285,7 @@ func normalizeAsyncOpenAIDimensions(request *AsyncImageRequest) error {
 			nativeTier = resolution
 			request.ExplicitTier = true
 		}
-		if resolution != "" && resolution != "AUTO" && resolution != nativeTier {
+		if !strings.EqualFold(request.Model, Seedream55ImageModel) && resolution != "" && resolution != "AUTO" && resolution != nativeTier {
 			return errors.New("unsupported_image_dimensions: native size conflicts with resolution")
 		}
 		request.Size, request.Resolution, request.AspectRatio = fmt.Sprintf("%dx%d", width, height), resolution, ratio
@@ -276,7 +302,7 @@ func normalizeAsyncOpenAIDimensions(request *AsyncImageRequest) error {
 		return errors.New("unsupported_image_dimensions: resolution required")
 	}
 	if resolution != "" {
-		mapped, err := MapOpenAIImageDimensions(resolution, ratio)
+		mapped, err := MapImageModelDimensions(request.Model, resolution, ratio)
 		if err != nil {
 			return err
 		}
@@ -804,9 +830,16 @@ func ParseAsyncImageRequest(raw []byte, contentType, path string, cfg ImageRunti
 				return request, err
 			}
 		}
-		if request.Dialect != "async" {
+		_, _, pixelSize := imageDimensions(request.Size)
+		seedreamPixels := pixelSize && strings.EqualFold(request.Model, Seedream55ImageModel) &&
+			request.Provider != "tabtab" && request.Provider != constant.HuahuoImagePluginKey && request.Provider != "gemini"
+		if request.Dialect != "async" || seedreamPixels {
 			delete(request.Native, "resolution")
 			delete(request.Native, "aspect_ratio")
+		}
+		if seedreamPixels {
+			// The selected pixel size already includes the aspect ratio.
+			delete(request.Native, "ratio")
 		}
 		delete(request.Native, "image_urls")
 		delete(request.Native, "images")

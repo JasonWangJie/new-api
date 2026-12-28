@@ -29,10 +29,15 @@ import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { ImageSelect } from '@/features/images/components/image-select'
-import { IMAGE_RATIOS } from '@/features/images/lib/image-request'
+import {
+  IMAGE_RATIOS,
+  SEEDREAM_55_4K_SIZES,
+} from '@/features/images/lib/image-request'
 import {
   getServerErrorMessage,
   getServerErrorSources,
@@ -109,7 +114,8 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
   >({})
   const [referenceText, setReferenceText] = useState('')
   const [resolutionChoice, setResolution] = useState('1K')
-  const [aspectRatio, setAspectRatio] = useState('16:9')
+  const [aspectRatioChoice, setAspectRatio] = useState('16:9')
+  const [imageSize, setImageSize] = useState('')
 
   const options = useQuery({
     queryKey: ['channels', 'interactive-test-models', props.channelId],
@@ -222,6 +228,15 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
   const resolution = resolutionValues.includes(resolutionChoice)
     ? resolutionChoice
     : (resolutionValues[0] ?? '')
+  const size =
+    mode === 'image' && model.image_supports_size ? imageSize.trim() : ''
+  const ratios =
+    model.image_supports_size && resolution === '4K' && !size
+      ? Object.keys(SEEDREAM_55_4K_SIZES)
+      : IMAGE_RATIOS
+  const aspectRatio = ratios.includes(aspectRatioChoice)
+    ? aspectRatioChoice
+    : '1:1'
   const submittedPrompt = test.variables?.input.prompt
   const submittedImageUrls = test.variables?.input.image_urls ?? []
   const submittedResolution = test.variables?.input.resolution
@@ -231,7 +246,8 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
     submittedPrompt === prompt.trim() &&
     (mode !== 'image' ||
       (resolution === submittedResolution &&
-        aspectRatio === submittedAspectRatio)) &&
+        aspectRatio === submittedAspectRatio &&
+        size === (test.variables?.input.size ?? ''))) &&
     imageUrls.length === submittedImageUrls.length &&
     imageUrls.every((url, index) => url === submittedImageUrls[index])
   const failedResponse: unknown = test.error?.cause
@@ -264,6 +280,7 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
           ...(mode === 'image'
             ? { resolution, aspect_ratio: aspectRatio }
             : {}),
+          ...(size ? { size } : {}),
         },
         signal: controller.signal,
       },
@@ -301,6 +318,7 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
               onValueChange={(value) => {
                 if (!value || value === model.model) return
                 setModelChoice(value)
+                setImageSize('')
                 setModeChoice(undefined)
                 setEndpointChoice(undefined)
                 test.reset()
@@ -380,7 +398,7 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
               <ImageSelect
                 label={t('Aspect Ratio')}
                 value={aspectRatio}
-                options={IMAGE_RATIOS.map((value) => ({
+                options={ratios.map((value) => ({
                   value,
                   label: value === 'auto' ? t('Auto') : value,
                 }))}
@@ -388,6 +406,22 @@ export function InteractiveChannelTest(props: InteractiveChannelTestProps) {
                 disabled={test.isPending}
               />
             </div>
+            {model.image_supports_size && (
+              <Field>
+                <FieldLabel htmlFor={`${id}-size`}>{t('Size')}</FieldLabel>
+                <Input
+                  id={`${id}-size`}
+                  value={imageSize}
+                  placeholder={
+                    resolution === '4K'
+                      ? SEEDREAM_55_4K_SIZES[aspectRatio]
+                      : '3840x2160'
+                  }
+                  disabled={test.isPending}
+                  onChange={(event) => setImageSize(event.target.value)}
+                />
+              </Field>
+            )}
             <ReferenceImageUrlsField
               value={referenceText}
               onChange={setReferenceText}
