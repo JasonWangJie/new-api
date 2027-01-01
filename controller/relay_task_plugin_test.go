@@ -2099,7 +2099,7 @@ func TestDurableVideoSubmissionReservationReconciliationDatabase(t *testing.T) {
 	t.Run("pre-consumption validation and existing holds", func(t *testing.T) {
 		user, token := setupResponsesWSRequestTest(t)
 		db := setupVideoRetryTestDatabase(t, user, token)
-		require.NoError(t, db.AutoMigrate(&model.TaskPerfSample{}, &model.AsyncMediaJob{}))
+		require.NoError(t, db.AutoMigrate(&model.TaskPerfSample{}, &model.AsyncMediaJob{}, &model.AsyncMediaEvent{}))
 		for _, tc := range []struct {
 			name, validation, billingStatus      string
 			priorUnknown, dispatched, staleLease bool
@@ -2897,7 +2897,7 @@ func TestHuahuoVideoDurableLifecycle(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			user, token := setupResponsesWSRequestTest(t)
 			db := setupVideoRetryTestDatabase(t, user, token)
-			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Task{}, &model.TaskPlugin{}, &model.TaskPerfSample{}, &model.AsyncMediaJob{}, &model.AsyncMediaEvent{}, &model.ImageGroupPolicy{}, &model.TokenImagePlatformMapping{}, &model.ImageChannelPool{}, &model.MediaRetryEvent{}, &model.Option{}, &model.UserSubscription{}, &model.AsyncImageUsageProjection{}, &model.AsyncImageLogReceipt{}, &model.CanvasGrant{}, &model.Log{}, &model.MediaRetryPolicyVersion{}, &model.MediaArtifactObject{}, &model.MediaInputObject{}))
+			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Task{}, &model.TaskPlugin{}, &model.TaskPerfSample{}, &model.AsyncMediaJob{}, &model.AsyncMediaEvent{}, &model.ImageGroupPolicy{}, &model.TokenImagePlatformMapping{}, &model.ImageChannelPool{}, &model.MediaRetryEvent{}, &model.Option{}, &model.UserSubscription{}, &model.AsyncImageUsageProjection{}, &model.AsyncImageLogReceipt{}, &model.CanvasGrant{}, &model.Log{}, &model.MediaRetryPolicyVersion{}, &model.MediaArtifactObject{}, &model.MediaInputObject{}, &model.MediaReplaySnapshot{}, &model.ImageInputTaskReference{}))
 			t.Setenv("ASYNC_IMAGE_PAYLOAD_KEYS", "huahuo-test:"+base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
 			t.Setenv("ASYNC_IMAGE_ACTIVE_KEY_ID", "huahuo-test")
 			previousRegistry, previousSubmit := pluginruntime.DefaultRegistry, service.SubmitAsyncVideoFunc
@@ -3141,8 +3141,9 @@ func TestWolongVideoDurableLifecycle(t *testing.T) {
 			}
 			user, token := setupResponsesWSRequestTest(t)
 			db := setupVideoRetryTestDatabase(t, user, token)
-			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Task{}, &model.TaskPlugin{}, &model.TaskPerfSample{}, &model.AsyncMediaJob{}, &model.AsyncMediaEvent{}, &model.ImageGroupPolicy{}, &model.TokenImagePlatformMapping{}, &model.ImageChannelPool{}, &model.MediaRetryEvent{}, &model.Option{}, &model.UserSubscription{}, &model.AsyncImageUsageProjection{}, &model.AsyncImageLogReceipt{}, &model.CanvasGrant{}, &model.Log{}, &model.MediaRetryPolicyVersion{}, &model.MediaArtifactObject{}, &model.MediaInputObject{}))
+			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Task{}, &model.TaskPlugin{}, &model.TaskPerfSample{}, &model.AsyncMediaJob{}, &model.AsyncMediaEvent{}, &model.ImageGroupPolicy{}, &model.TokenImagePlatformMapping{}, &model.ImageChannelPool{}, &model.MediaRetryEvent{}, &model.Option{}, &model.UserSubscription{}, &model.AsyncImageUsageProjection{}, &model.AsyncImageLogReceipt{}, &model.CanvasGrant{}, &model.Log{}, &model.MediaRetryPolicyVersion{}, &model.MediaArtifactObject{}, &model.MediaInputObject{}, &model.MediaReplaySnapshot{}, &model.ImageInputTaskReference{}))
 			t.Setenv("ASYNC_IMAGE_PAYLOAD_KEYS", "wolong-test:"+base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+			require.NoError(t, db.AutoMigrate(&model.ImageInputObject{}, &model.ImageInputAlias{}))
 			t.Setenv("ASYNC_IMAGE_ACTIVE_KEY_ID", "wolong-test")
 			previousRegistry, previousSubmit := pluginruntime.DefaultRegistry, service.SubmitAsyncVideoFunc
 			previousAdaptor := service.GetTaskAdaptorFunc

@@ -161,7 +161,9 @@ func TerminateAsyncMediaTask(ctx context.Context, job AsyncMediaJob, reason stri
 		if !current.CanTerminateAsyncVideoTask(nil) {
 			return ErrImageConflict
 		}
-		if current.Quota != 0 || !slices.Contains([]string{"pending", "not_billable", "refunded"}, current.BillingStatus) || current.AttemptGeneration == math.MaxInt64 {
+		if current.Quota != 0 || !slices.Contains([]string{"pending", "not_billable", "refunded"}, current.BillingStatus) ||
+			current.BillingStatus == "pending" && (current.DispatchedAt > 0 || current.AttemptGeneration > 0) ||
+			current.AttemptGeneration == math.MaxInt64 {
 			return ErrTaskAttemptConflict
 		}
 		billing := "not_billable"

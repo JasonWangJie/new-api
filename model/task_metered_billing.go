@@ -159,7 +159,15 @@ func settleTaskBilling(ctx context.Context, task *Task, fromStatus TaskStatus, a
 			}
 			if terminatedJob.AttemptGeneration != current.AttemptGeneration ||
 				terminatedJob.ChannelId != current.ChannelId || terminatedJob.TokenId != current.PrivateData.TokenId || !current.PrivateData.AsyncMedia ||
-				current.Quota > 0 && (!current.PrivateData.DurableBilling || !current.PrivateData.SubmitAccountingRecorded || terminatedJob.VideoTaskRefundComplete(&current)) || terminatedJob.RefundLogPayload != "" {
+				terminatedJob.RefundLogPayload != "" || terminatedJob.Quota != 0 && terminatedJob.Quota != current.Quota {
+				return ErrTaskAttemptConflict
+			}
+			billingRecorded := current.PrivateData.DurableBilling && current.PrivateData.SubmitAccountingRecorded
+			if current.Quota > 0 && (!billingRecorded || terminatedJob.VideoTaskRefundComplete(&current)) {
+				return ErrTaskAttemptConflict
+			}
+			if current.Quota == 0 && !billingRecorded &&
+				!slices.Contains([]string{"pending", "not_billable", "refunded"}, terminatedJob.BillingStatus) {
 				return ErrTaskAttemptConflict
 			}
 			if current.AttemptGeneration == math.MaxInt64 {
@@ -198,41 +206,44 @@ func settleTaskBilling(ctx context.Context, task *Task, fromStatus TaskStatus, a
 		updated.PrivateData.MediaRetryState = current.PrivateData.MediaRetryState
 		updated.PrivateData.MediaRetryDecision = current.PrivateData.MediaRetryDecision
 		privateData := current.PrivateData
-		var subjectErr error
-		subject, subjectErr = CanvasBillingSubject(tx, privateData.TokenId, task.UserId)
-		if subjectErr != nil {
-			return subjectErr
-		}
-		if err := LockCanvasBillingOwner(tx, task.UserId, subject); err != nil {
-			return err
-		}
 		var subscription UserSubscription
-		samePeriod := true
-		if privateData.BillingSource == "subscription" {
-			if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", privateData.SubscriptionId, task.UserId).Take(&subscription).Error; err != nil {
-				return err
-			}
-			samePeriod = SubscriptionReservationMatchesPeriod(&subscription, privateData.SubscriptionPeriodStart, current.SubmitTime)
-		}
 		var user User
-		if err := lockForUpdate(tx.Unscoped()).Where("id = ?", task.UserId).Take(&user).Error; err != nil {
-			return err
-		}
 		var token Token
-		if privateData.TokenId > 0 {
-			if err := lockForUpdate(tx.Unscoped()).Where("id = ?", privateData.TokenId).Take(&token).Error; err != nil {
+		samePeriod := true
+		// Ending a confirmed zero-charge task only changes its task records.
+		// It can finish even if a former billing account no longer exists.
+		if termination == nil || delta != 0 {
+			var ownerErr error
+			subject, ownerErr = CanvasBillingSubject(tx, privateData.TokenId, task.UserId)
+			if ownerErr != nil {
+				return ownerErr
+			}
+			if err := LockCanvasBillingOwner(tx, task.UserId, subject); err != nil {
 				return err
 			}
-			tokenKey = token.Key
-		}
-		var ownerErr error
-		subject, ownerErr = ValidateCanvasBillingOwner(tx, token, user)
-		if ownerErr != nil {
-			return ownerErr
-		}
-		generation, ownerErr = canvasQuotaCacheGeneration(user.Id, subject)
-		if ownerErr != nil || common.RedisEnabled && subject != "" && generation == "" && delta > 0 && privateData.BillingSource != "subscription" {
-			return ErrImageQuotaCacheUnavailable
+			if privateData.BillingSource == "subscription" {
+				if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", privateData.SubscriptionId, task.UserId).Take(&subscription).Error; err != nil {
+					return err
+				}
+				samePeriod = SubscriptionReservationMatchesPeriod(&subscription, privateData.SubscriptionPeriodStart, current.SubmitTime)
+			}
+			if err := lockForUpdate(tx.Unscoped()).Where("id = ?", task.UserId).Take(&user).Error; err != nil {
+				return err
+			}
+			if privateData.TokenId > 0 {
+				if err := lockForUpdate(tx.Unscoped()).Where("id = ?", privateData.TokenId).Take(&token).Error; err != nil {
+					return err
+				}
+				tokenKey = token.Key
+			}
+			subject, ownerErr = ValidateCanvasBillingOwner(tx, token, user)
+			if ownerErr != nil {
+				return ownerErr
+			}
+			generation, ownerErr = canvasQuotaCacheGeneration(user.Id, subject)
+			if ownerErr != nil || common.RedisEnabled && subject != "" && generation == "" && delta > 0 && privateData.BillingSource != "subscription" {
+				return ErrImageQuotaCacheUnavailable
+			}
 		}
 		affordable := true
 		if delta > 0 {

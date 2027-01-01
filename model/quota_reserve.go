@@ -121,7 +121,14 @@ func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResul
 	return quotaResultFromLua(result, err)
 }
 
-var errDurableQuotaCommitUncertain = errors.New("durable quota transaction commit outcome is unknown")
+var (
+	errDurableQuotaCommitUncertain = errors.New("durable quota transaction commit outcome is unknown")
+
+	// These cache misses are returned before any deduction. A Redis error may
+	// have occurred after the reservation script ran and has no such guarantee.
+	ErrDurableUserQuotaCacheCold  = errors.New("durable task user quota cache is cold during batch updates")
+	ErrDurableTokenQuotaCacheCold = errors.New("durable task token quota cache is cold during batch updates")
+)
 
 // persistUserQuotaDeltaWithMode 把已在缓存侧预扣成功的增量落库；批量模式下入队。
 // durable 提交结果不确定时保留缓存预留，仅明确回滚的失败允许调用方补偿。
@@ -233,7 +240,7 @@ func tryReserveUserQuota(id int, quota int, durable bool) (bool, error) {
 		// A cold cache cannot prove the database includes batches currently
 		// flushing or owned by another node. Do not hydrate a spendable balance.
 		if durable && common.BatchUpdateEnabled {
-			return false, errors.New("durable task user quota cache is cold during batch updates")
+			return false, ErrDurableUserQuotaCacheCold
 		}
 		if _, hydrateErr := GetUserCache(id); hydrateErr == nil {
 			result, err = cacheTryReserveUserQuota(id, int64(quota))
@@ -300,7 +307,7 @@ func tryReserveTokenQuota(id int, key string, quota int, unlimited, durable bool
 	result, err := cacheTryReserveTokenQuota(id, key, int64(quota))
 	if err == nil && result == cacheQuotaMiss {
 		if durable && common.BatchUpdateEnabled {
-			return false, errors.New("durable task token quota cache is cold during batch updates")
+			return false, ErrDurableTokenQuotaCacheCold
 		}
 		if _, hydrateErr := GetTokenByKey(key, true); hydrateErr == nil {
 			result, err = cacheTryReserveTokenQuota(id, key, int64(quota))
@@ -342,13 +349,7 @@ func AdjustTokenQuotaDurable(id int, key string, delta int) error {
 	if delta == 0 {
 		return nil
 	}
-	var err error
-	if delta > 0 {
-		err = increaseTokenQuota(id, delta)
-	} else {
-		err = decreaseTokenQuota(id, -delta)
-	}
-	if err != nil {
+	if err := persistTokenQuotaDeltaWithMode(id, delta, true); err != nil {
 		return err
 	}
 	syncDurableTokenQuotaCache(id, key, delta)

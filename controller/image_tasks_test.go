@@ -31,13 +31,16 @@ import (
 	globalsetting "github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -3236,16 +3239,130 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 					})
 				}
 			})
+			t.Run("pre-dispatch quota failure closes only proven uncharged tasks", func(t *testing.T) {
+				t.Setenv("ASYNC_IMAGE_ACTIVE_KEY_ID", "test")
+				t.Setenv("ASYNC_IMAGE_PAYLOAD_KEYS", "test:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
+				for index, tc := range []struct {
+					name, wantBilling                string
+					tokenCold, redisError            bool
+					rollbackFailure, rollbackNoMatch bool
+					wantTokenQuota                   int
+				}{
+					{name: "wallet cache miss", wantBilling: "not_billable", wantTokenQuota: 1000},
+					{name: "token cache miss", wantBilling: "not_billable", tokenCold: true, wantTokenQuota: 1000},
+					{name: "wallet cache error", wantBilling: "unknown", redisError: true, wantTokenQuota: 1000},
+					{name: "token rollback fails", wantBilling: "failed", rollbackFailure: true, wantTokenQuota: 900},
+					{name: "token rollback matches no row", wantBilling: "failed", rollbackNoMatch: true, wantTokenQuota: 900},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						redisServer := miniredis.RunT(t)
+						client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+						previousRedis, previousClient, previousBatch := common.RedisEnabled, common.RDB, common.BatchUpdateEnabled
+						previousSubmit := service.SubmitAsyncVideoFunc
+						common.RedisEnabled, common.RDB, common.BatchUpdateEnabled = true, client, true
+						t.Cleanup(func() {
+							common.RedisEnabled, common.RDB, common.BatchUpdateEnabled = previousRedis, previousClient, previousBatch
+							service.SubmitAsyncVideoFunc = previousSubmit
+							assert.NoError(t, client.Close())
+						})
+
+						id := "pre-dispatch-" + strings.ReplaceAll(tc.name, " ", "-")
+						accountName := fmt.Sprintf("video-cache-%d", index)
+						user := model.User{Username: accountName, AffCode: accountName, Quota: 1000}
+						require.NoError(t, db.Create(&user).Error)
+						token := model.Token{UserId: user.Id, Key: id, RemainQuota: 1000, UnlimitedQuota: !tc.tokenCold}
+						require.NoError(t, db.Create(&token).Error)
+						_, err := model.GetUserCache(user.Id)
+						require.NoError(t, err)
+						job := model.AsyncMediaJob{TaskId: id, IdentityHash: id, UserId: user.Id, TokenId: token.Id, ChannelId: 301, Status: "queued", BillingStatus: "pending", StorageStatus: "pending", CreatedAt: now, ExpiresAt: now + 3600, LeaseToken: id, LeaseExpiresAt: now + 120}
+						job.RequestCipher, err = service.EncryptImagePayload([]byte(`{}`), "media-request:"+id)
+						require.NoError(t, err)
+						require.NoError(t, db.Create(&job).Error)
+
+						// Evict the wallet after the quota read and before its reservation.
+						// The first token update is the debit and the second is compensation.
+						const callback = "test:video-pre-dispatch-cache"
+						if !tc.tokenCold {
+							tokenWrites := 0
+							require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+								if tx.Statement.Table != "tokens" {
+									return
+								}
+								tokenWrites++
+								if tokenWrites == 1 {
+									key := fmt.Sprintf("user:%d", user.Id)
+									redisServer.Del(key)
+									if tc.redisError {
+										assert.NoError(t, redisServer.Set(key, "unexpected cache type"))
+									}
+								}
+								if tokenWrites == 2 && tc.rollbackFailure {
+									tx.AddError(errors.New("token refund write failed"))
+								}
+								if tokenWrites == 2 && tc.rollbackNoMatch {
+									tx.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Eq{Column: "id", Value: 0}}})
+								}
+							}))
+							t.Cleanup(func() { assert.NoError(t, db.Callback().Update().Remove(callback)) })
+						}
+
+						upstreamCalled := false
+						service.SubmitAsyncVideoFunc = func(ctx context.Context, job model.AsyncMediaJob, _ service.AsyncVideoRequest) error {
+							require.NoError(t, model.UpdateAsyncMediaJob(ctx, job, map[string]any{"billing_status": "reserving"}))
+							c := taskSubmissionTestContext()
+							c.Request = c.Request.WithContext(ctx)
+							c.Set("async_media_execution", true)
+							c.Set("async_media_execution_lease_token", job.LeaseToken)
+							info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, TokenUnlimited: token.UnlimitedQuota, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: job.TaskId}}
+							info.UserSetting.BillingPreference = "wallet_only"
+							if apiErr := service.PreConsumeDurableTaskBilling(c, 100, info); apiErr != nil {
+								return apiErr.Err
+							}
+							upstreamCalled = true
+							return nil
+						}
+						require.Error(t, service.ProcessAsyncMediaJob(t.Context(), job, service.DefaultMediaRuntimeConfig()))
+						assert.False(t, upstreamCalled)
+						require.NoError(t, db.Take(&job, job.ID).Error)
+						assert.Equal(t, "failed", job.Status)
+						assert.Equal(t, tc.wantBilling, job.BillingStatus)
+						assert.Zero(t, job.Quota)
+						assert.Zero(t, job.DispatchedAt)
+						require.NoError(t, db.Take(&user, user.Id).Error)
+						require.NoError(t, db.Take(&token, token.Id).Error)
+						assert.Equal(t, 1000, user.Quota)
+						assert.Equal(t, tc.wantTokenQuota, token.RemainQuota)
+						assert.Equal(t, 1000-tc.wantTokenQuota, token.UsedQuota)
+						var logs int64
+						require.NoError(t, logDB.Model(&model.Log{}).Where("user_id = ? AND type IN ?", user.Id, []int{model.LogTypeConsume, model.LogTypeRefund}).Count(&logs).Error)
+						assert.Zero(t, logs)
+					})
+				}
+			})
 			t.Run("termination preserves unconfirmed submission funding", func(t *testing.T) {
-				for _, billing := range []string{"pending", "not_billable", "refunded", "reserving", "reserved", "unknown", "settled", "failed"} {
-					t.Run(billing, func(t *testing.T) {
+				for _, tc := range []struct {
+					billing    string
+					dispatched bool
+				}{
+					{billing: "pending"}, {billing: "pending", dispatched: true},
+					{billing: "not_billable"}, {billing: "refunded"}, {billing: "reserving"},
+					{billing: "reserved"}, {billing: "unknown"}, {billing: "settled"}, {billing: "failed"},
+				} {
+					t.Run(fmt.Sprintf("%s dispatched=%t", tc.billing, tc.dispatched), func(t *testing.T) {
+						billing := tc.billing
 						id := "orphan-termination-" + billing
+						if tc.dispatched {
+							id += "-dispatched"
+						}
 						job := model.AsyncMediaJob{TaskId: id, IdentityHash: id, UserId: 101, TokenId: 201, ChannelId: 301, Status: "submitting", BillingStatus: billing, RequestCipher: []byte("reservation-reconciliation-evidence"), CreatedAt: now, ExpiresAt: now + 3600, LeaseToken: "active-submission", LeaseExpiresAt: now + 120}
+						if tc.dispatched {
+							job.DispatchedAt = now
+						}
 						require.NoError(t, db.Create(&job).Error)
 						err := service.TerminateAsyncMediaTask(t.Context(), job)
 						var saved model.AsyncMediaJob
 						require.NoError(t, db.Take(&saved, job.ID).Error)
-						if billing != "pending" && billing != "not_billable" && billing != "refunded" {
+						if tc.dispatched || billing != "pending" && billing != "not_billable" && billing != "refunded" {
 							require.Error(t, err)
 							assert.Equal(t, job, saved, "uncertain funding must remain available for reconciliation")
 							return
@@ -3256,6 +3373,47 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 						assert.Empty(t, saved.LeaseToken)
 						assert.Greater(t, saved.AttemptGeneration, job.AttemptGeneration)
 						assert.ErrorIs(t, model.UpdateAsyncMediaJob(t.Context(), job, map[string]any{"billing_status": "reserving"}), model.ErrImageConflict)
+					})
+				}
+			})
+			t.Run("administrator ends zero-charge videos using billing evidence", func(t *testing.T) {
+				for _, tc := range []struct {
+					name                 string
+					accounted            bool
+					jobQuota, wantStatus int
+				}{
+					{name: "confirmed zero with removed billing accounts", accounted: true, wantStatus: http.StatusOK},
+					{name: "zero without accounting proof", wantStatus: http.StatusConflict},
+					{name: "zero with outstanding job quota", accounted: true, jobQuota: 100, wantStatus: http.StatusConflict},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						id := "zero-end-" + strings.ReplaceAll(tc.name, " ", "-")
+						job := model.AsyncMediaJob{TaskId: id, IdentityHash: id, UserId: 999901, TokenId: 999902, ChannelId: 301, Status: "execution_unknown", BillingStatus: "unknown", Quota: tc.jobQuota, CreatedAt: now, ExpiresAt: now + 3600, DispatchedAt: now}
+						task := model.Task{TaskID: id, UserId: job.UserId, ChannelId: job.ChannelId, Status: model.TaskStatusUnknown, PrivateData: model.TaskPrivateData{AsyncMedia: true, DurableBilling: true, SubmitAccountingRecorded: tc.accounted, TokenId: job.TokenId}}
+						require.NoError(t, db.Create(&job).Error)
+						require.NoError(t, db.Create(&task).Error)
+						for range 2 {
+							recorder := httptest.NewRecorder()
+							c, _ := gin.CreateTestContext(recorder)
+							c.Params = gin.Params{{Key: "task_id", Value: id}}
+							c.Request = httptest.NewRequest(http.MethodPost, "/api/admin/media-tasks/"+id+"/terminate", strings.NewReader(`{"confirm_upstream_checked":true}`))
+							ManageMediaTask(c, true, "terminate")
+							require.Equal(t, tc.wantStatus, recorder.Code, recorder.Body.String())
+						}
+						var saved model.AsyncMediaJob
+						require.NoError(t, db.Take(&saved, job.ID).Error)
+						if tc.wantStatus == http.StatusConflict {
+							assert.Equal(t, job, saved)
+							return
+						}
+						assert.Equal(t, "not_billable", saved.BillingStatus)
+						assert.Equal(t, "failed", saved.Status)
+						require.NoError(t, db.Take(&task, task.ID).Error)
+						assert.EqualValues(t, model.TaskStatusFailure, task.Status)
+						assert.Nil(t, task.PrivateData.RefundedQuota)
+						var refunds int64
+						require.NoError(t, logDB.Model(&model.Log{}).Where("user_id = ? AND type = ?", job.UserId, model.LogTypeRefund).Count(&refunds).Error)
+						assert.Zero(t, refunds)
 					})
 				}
 			})
@@ -3470,11 +3628,12 @@ func TestImageTaskPresentationDatabaseMatrix(t *testing.T) {
 							require.NoError(t, common.Unmarshal(plain, &snapshot))
 							assert.Len(t, snapshot, 1)
 							assert.Contains(t, snapshot, "request_details")
+							submittedDate := time.Unix(job.CreatedAt, 0).UTC().Format(time.DateOnly)
 							for _, list := range []bool{true, false} {
 								recorder := httptest.NewRecorder()
 								c, _ := gin.CreateTestContext(recorder)
 								c.Params = gin.Params{{Key: "task_id", Value: id}}
-								c.Request = httptest.NewRequest(http.MethodGet, "/?task_id="+id, nil)
+								c.Request = httptest.NewRequest(http.MethodGet, "/?task_id="+id+"&timezone=UTC&start_date="+submittedDate+"&end_date="+submittedDate, nil)
 								if list {
 									ListMediaTasks(c, true)
 									assert.NotContains(t, recorder.Body.String(), "request_parameters")

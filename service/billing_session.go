@@ -337,7 +337,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) (billingPreConsum
 	if effectiveQuota > 0 {
 		if err := preConsumeTokenQuotaWithMode(s.relayInfo, effectiveQuota, s.durable); err != nil {
 			outcome := billingPreConsumeUnknown
-			if errors.Is(err, errInsufficientTokenQuota) {
+			if errors.Is(err, errInsufficientTokenQuota) || errors.Is(err, model.ErrDurableTokenQuotaCacheCold) {
 				outcome = billingPreConsumeUncharged
 			}
 			return outcome, types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
@@ -376,6 +376,9 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) (billingPreConsum
 		}
 		if errors.Is(err, model.ErrNoActiveSubscription) || errors.Is(err, model.ErrInsufficientSubscriptionQuota) {
 			return billingPreConsumeUncharged, types.NewErrorWithStatusCode(fmt.Errorf("订阅额度不足或未配置订阅: %s", err.Error()), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
+		if errors.Is(err, model.ErrDurableUserQuotaCacheCold) {
+			return billingPreConsumeUncharged, types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 		}
 		return billingPreConsumeUnknown, types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
